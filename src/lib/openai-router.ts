@@ -47,9 +47,9 @@ export interface RouterConfig {
 
 export function getRouterModels(): RouterConfig {
   return {
-    fast: process.env.OPENAI_MODEL_FAST?.trim() || "gpt-5.4-nano",
-    standard: process.env.OPENAI_MODEL_STANDARD?.trim() || "gpt-5.4-mini",
-    deep: process.env.OPENAI_MODEL_DEEP?.trim() || "gpt-5.4",
+    fast: process.env.OPENAI_MODEL_FAST?.trim() || "gpt-6-luna",
+    standard: process.env.OPENAI_MODEL_STANDARD?.trim() || "gpt-6.2-sol",
+    deep: process.env.OPENAI_MODEL_DEEP?.trim() || "gpt-6.3-astra",
   };
 }
 
@@ -158,7 +158,7 @@ export function selectModel(params: {
 }
 
 function isReasoningModel(model: string): boolean {
-  return /^(gpt-5|o1|o3|o4)/i.test(model);
+  return /^(gpt-5|gpt-6|o1|o3|o4)/i.test(model);
 }
 
 const AnnotationSchema = z.object({
