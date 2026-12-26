@@ -19,7 +19,6 @@ const BANNED_PHRASES: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /\bexcited to share\b/i, label: "Cliché: 'excited to share'" },
   { pattern: /\b(?:the|that|functional) gap\b/i, label: "Crutch phrase: 'gap'" },
   { pattern: /\bcurious if anyone else\b/i, label: "Generic engagement-bait closer" },
-  { pattern: /\ba dream come true\b/i, label: "Overly dramatic phrasing" },
   { pattern: /\bisn['’]t just [^.!?]+\.\s*it['’]s\b/i, label: "Symmetrical antithesis opener" },
 ];
 
