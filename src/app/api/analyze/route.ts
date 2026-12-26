@@ -6,7 +6,7 @@ import {
   OpenAIConfigError,
   OpenAIUpstreamError,
 } from "@/lib/openai-router";
-import { getRegionById } from "@/lib/regions";
+import { resolveRegionById } from "@/lib/geo-server";
 
 export const dynamic = "force-dynamic";
 
@@ -53,7 +53,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const region = getRegionById(parsed.data.regionId);
+  const region = resolveRegionById(parsed.data.regionId);
   if (!region) {
     return NextResponse.json(
       { error: `Unknown region: ${parsed.data.regionId}`, code: "UNKNOWN_REGION" },

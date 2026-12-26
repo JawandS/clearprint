@@ -1,108 +1,228 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { MapFeatureItem, MapPayload } from "@/lib/geo-server";
 import {
-  getChildRegions,
-  getCountries,
+  getRegionById,
   getRegionHierarchy,
-  getUSStates,
   type RegionProfile,
-  searchRegions,
+  STATE_ID_TO_FIPS,
 } from "@/lib/regions";
 import {
   ChevronDownIcon,
-  ChevronLeftIcon,
+  CloseIcon,
   GlobeIcon,
   SearchIcon,
 } from "./Icons";
-import { InfoTip } from "./InfoTip";
 
 interface RegionMapPickerProps {
   region: RegionProfile;
-  onSelectRegion: (regionId: string) => void;
+  onSelectRegion: (region: RegionProfile) => void;
 }
 
-type MapScope = "world" | "us";
+const geoCache = new Map<string, MapPayload>();
 
-const WORLD_NODES: Array<{
-  id: string;
-  label: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}> = [
-  { id: "ca", label: "Canada", x: 38, y: 20, w: 120, h: 42 },
-  { id: "us", label: "United States", x: 46, y: 70, w: 126, h: 48 },
-  { id: "uk", label: "United Kingdom", x: 214, y: 40, w: 72, h: 44 },
-  { id: "au", label: "Australia", x: 326, y: 128, w: 94, h: 46 },
-];
+async function fetchMapPayload(
+  scope: "world" | "us" | "state",
+  stateFips?: string
+): Promise<MapPayload | null> {
+  const key = scope === "state" ? `state:${stateFips}` : scope;
+  if (geoCache.has(key)) return geoCache.get(key)!;
+
+  const url =
+    scope === "state" && stateFips
+      ? `/api/geo?scope=state&stateFips=${encodeURIComponent(stateFips)}`
+      : `/api/geo?scope=${scope}`;
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const data = (await res.json()) as MapPayload;
+  geoCache.set(key, data);
+  return data;
+}
+
+async function fetchRegionProfile(id: string): Promise<RegionProfile | null> {
+  const local = getRegionById(id);
+  if (local) return local;
+  const res = await fetch(`/api/regions?id=${encodeURIComponent(id)}`);
+  if (!res.ok) return null;
+  return (await res.json()) as RegionProfile;
+}
 
 export function RegionMapPicker({
   region,
   onSelectRegion,
 }: RegionMapPickerProps) {
   const searchId = useId();
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [mapScope, setMapScope] = useState<MapScope>(
-    region.countryCode === "US" ? "us" : "world"
-  );
+  const [searchResults, setSearchResults] = useState<RegionProfile[]>([]);
+  const [searching, setSearching] = useState(false);
 
-  const hierarchy = useMemo(() => getRegionHierarchy(region.id), [region.id]);
-  const usStates = useMemo(() => getUSStates(), []);
-  const countries = useMemo(() => getCountries(), []);
+  const [mapScope, setMapScope] = useState<"world" | "us" | "state">("us");
+  const [activeStateFips, setActiveStateFips] = useState<string>("42");
+  const [mapData, setMapData] = useState<MapPayload | null>(null);
+  const [loadingMap, setLoadingMap] = useState(false);
+  const [hovered, setHovered] = useState<MapFeatureItem | null>(null);
 
-  const activeStateId = useMemo(() => {
-    if (region.level === "state") return region.id;
-    if (region.level === "municipality" && region.parentId) {
-      return region.parentId;
-    }
-    return null;
+  const hierarchy = useMemo(() => {
+    const chain = getRegionHierarchy(region.id);
+    if (chain.length > 0) return chain;
+    const parent = region.parentId ? getRegionHierarchy(region.parentId) : [];
+    return [...parent, region];
   }, [region]);
 
-  const localOptions = useMemo(() => {
-    if (region.level === "municipality" && region.parentId) {
-      return getChildRegions(region.parentId);
+  // Sync map view to current region when opening
+  const openDrawer = () => {
+    if (!open) {
+      if (region.countryCode !== "US") {
+        setMapScope("world");
+      } else if (region.level === "municipality" && region.stateFips) {
+        setActiveStateFips(region.stateFips);
+        setMapScope("state");
+      } else if (region.level === "state") {
+        const fips = STATE_ID_TO_FIPS[region.id];
+        if (fips) {
+          setActiveStateFips(fips);
+          setMapScope("state");
+        } else {
+          setMapScope("us");
+        }
+      } else {
+        setMapScope("us");
+      }
+      setHovered(null);
     }
-    if (region.level === "state") {
-      return getChildRegions(region.id);
-    }
-    if (region.level === "country" && region.id !== "us") {
-      return getChildRegions(region.id);
-    }
-    return [];
-  }, [region]);
-
-  const searchResults = useMemo(
-    () => (query.trim() ? searchRegions(query).slice(0, 8) : []),
-    [query]
-  );
-
-  const pickRegion = (id: string, closeDrawer = false) => {
-    onSelectRegion(id);
-    if (id === "us" || id.startsWith("us-")) {
-      setMapScope("us");
-    }
-    if (closeDrawer) {
-      setOpen(false);
-      setQuery("");
-    }
+    setOpen((prev) => !prev);
   };
 
+  // Fetch TopoJSON SVG payload when overlay is open or scope changes
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setLoadingMap(true);
+    fetchMapPayload(mapScope, activeStateFips)
+      .then((payload) => {
+        if (!cancelled && payload) setMapData(payload);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMap(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, mapScope, activeStateFips]);
+
+  // Live debounced search across all 3,231 US counties/cities + states + countries
+  useEffect(() => {
+    if (!open) return;
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setSearchResults([]);
+      setSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setSearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/regions?q=${encodeURIComponent(trimmed)}`
+        );
+        if (res.ok && !cancelled) {
+          const data = (await res.json()) as { results: RegionProfile[] };
+          setSearchResults(data.results);
+        }
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, query]);
+
+  // Close floating overlay on outside click or Escape (zero layout shift)
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        wrapperRef.current &&
+        !wrapperRef.current.contains(event.target as Node)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const selectById = useCallback(
+    async (id: string, closeAfter: boolean) => {
+      const profile = await fetchRegionProfile(id);
+      if (profile) {
+        onSelectRegion(profile);
+        if (closeAfter) {
+          setOpen(false);
+          setQuery("");
+        }
+      }
+    },
+    [onSelectRegion]
+  );
+
+  const handleFeatureClick = async (feat: MapFeatureItem) => {
+    if (!feat.regionId) return;
+
+    if (mapScope === "world") {
+      await selectById(feat.regionId, feat.regionId !== "us");
+      if (feat.regionId === "us") {
+        setMapScope("us");
+      }
+      return;
+    }
+
+    if (mapScope === "us" && feat.stateFips) {
+      await selectById(feat.regionId, false);
+      setActiveStateFips(feat.stateFips);
+      setMapScope("state");
+      return;
+    }
+
+    // County / independent city clicked inside a state
+    await selectById(feat.regionId, true);
+  };
+
+  const activeParentStateId =
+    region.level === "state"
+      ? region.id
+      : region.level === "municipality"
+        ? region.parentId
+        : null;
+
   return (
-    <div className="region-picker">
+    <div ref={wrapperRef} className="region-picker">
       <div className="region-bar">
         <button
           type="button"
           className="region-trigger"
           aria-expanded={open}
-          onClick={() => setOpen((prev) => !prev)}
+          aria-haspopup="dialog"
+          onClick={openDrawer}
         >
           <GlobeIcon size={17} />
           <span className="region-trigger__name">{region.shortName}</span>
           <span className="region-trigger__meta tabular">
-            {region.populationLabel}
+            Med. G{region.medianGrade.toFixed(1)}
           </span>
           <ChevronDownIcon
             size={15}
@@ -113,42 +233,45 @@ export function RegionMapPicker({
             }}
           />
         </button>
-
-        <InfoTip label={`About ${region.name}`}>
-          <strong>{region.name}</strong> ({region.populationLabel})
-          <br />
-          Median Grade {region.medianGrade.toFixed(1)} · {region.lowLiteracyShare}%
-          at Grade 6 or below · {region.bachelorsPlusShare}% BA+
-          <br />
-          {region.contextNote}
-        </InfoTip>
       </div>
 
-      {/* Subtle zoom-out breadcrumb only when zoomed inside a country */}
-      {hierarchy.length > 1 && (
-        <nav className="mini-crumb" aria-label="Zoom out region">
-          {hierarchy.slice(0, -1).map((ancestor, idx) => (
-            <span key={ancestor.id} className="mini-crumb__item">
+      {/* Reserved-height breadcrumb row so zooming never shifts layout */}
+      <nav className="mini-crumb" aria-label="Region scope">
+        {hierarchy.map((item, idx) => {
+          const isLast = idx === hierarchy.length - 1;
+          return (
+            <span key={item.id} className="mini-crumb__item">
               {idx > 0 && <span aria-hidden="true">/</span>}
-              <button
-                type="button"
-                className="mini-crumb__btn"
-                onClick={() => pickRegion(ancestor.id, false)}
-              >
-                {ancestor.abbr ?? ancestor.shortName}
-              </button>
+              {isLast ? (
+                <span className="mini-crumb__current">
+                  {item.abbr ?? item.shortName}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="mini-crumb__btn"
+                  onClick={() => selectById(item.id, false)}
+                >
+                  {item.abbr ?? item.shortName}
+                </button>
+              )}
             </span>
-          ))}
-        </nav>
-      )}
+          );
+        })}
+      </nav>
 
+      {/* Floating overlay panel: zero layout shift on the copy desk below */}
       {open && (
-        <div className="map-drawer" aria-label="Interactive region map">
-          <div className="map-drawer__top">
+        <div
+          className="map-overlay"
+          role="dialog"
+          aria-label="Select region on map"
+        >
+          <div className="map-overlay__top">
             <div className="map-search">
               <SearchIcon size={15} className="map-search__icon" />
               <label htmlFor={searchId} className="visually-hidden">
-                Search municipality, county, state, or country
+                Search any US city, county, state, or country
               </label>
               <input
                 id={searchId}
@@ -156,48 +279,27 @@ export function RegionMapPicker({
                 className="map-search__input"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search city, county, state, country..."
+                placeholder="Search any US county, city (e.g. Winchester, VA), state..."
+                autoFocus
               />
             </div>
 
-            <div className="map-scope-switch" role="group" aria-label="Map zoom">
-              {mapScope === "us" ? (
-                <button
-                  type="button"
-                  className="btn btn-compact"
-                  onClick={() => setMapScope("world")}
-                >
-                  <ChevronLeftIcon size={14} />
-                  World
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-compact"
-                  onClick={() => {
-                    setMapScope("us");
-                    if (region.countryCode !== "US") pickRegion("us", false);
-                  }}
-                >
-                  US Map
-                </button>
-              )}
-              {mapScope === "us" && region.id !== "us" && (
-                <button
-                  type="button"
-                  className="btn btn-compact"
-                  onClick={() => pickRegion("us", false)}
-                >
-                  All US
-                </button>
-              )}
-            </div>
+            <button
+              type="button"
+              className="icon-btn icon-btn--sm"
+              aria-label="Close region map"
+              onClick={() => setOpen(false)}
+            >
+              <CloseIcon size={15} />
+            </button>
           </div>
 
           {query.trim() ? (
             <div className="map-search-results" role="listbox">
-              {searchResults.length === 0 ? (
-                <p className="map-empty">No matching regions.</p>
+              {searching && searchResults.length === 0 ? (
+                <p className="map-empty">Searching...</p>
+              ) : searchResults.length === 0 ? (
+                <p className="map-empty">No matching regions found.</p>
               ) : (
                 searchResults.map((item) => (
                   <button
@@ -208,137 +310,146 @@ export function RegionMapPicker({
                     className={`map-result-row ${
                       item.id === region.id ? "map-result-row--active" : ""
                     }`}
-                    onClick={() => pickRegion(item.id, true)}
+                    onClick={() => {
+                      onSelectRegion(item);
+                      setOpen(false);
+                      setQuery("");
+                    }}
                   >
-                    <span>{item.name}</span>
+                    <span className="map-result-row__name">{item.name}</span>
                     <span className="tabular map-result-row__meta">
-                      G{item.medianGrade.toFixed(1)}
+                      {item.level === "municipality" ? "local" : item.level} · G
+                      {item.medianGrade.toFixed(1)}
                     </span>
                   </button>
                 ))
               )}
             </div>
-          ) : mapScope === "world" ? (
-            <div className="world-map-wrap">
-              <svg
-                className="world-map-svg"
-                viewBox="0 0 460 195"
-                role="img"
-                aria-label="Selectable countries map"
-              >
-                {/* Minimal latitude/longitude grid */}
-                <line x1="0" y1="65" x2="460" y2="65" stroke="var(--bs-rule)" strokeWidth="0.75" strokeDasharray="3 3" />
-                <line x1="0" y1="130" x2="460" y2="130" stroke="var(--bs-rule)" strokeWidth="0.75" strokeDasharray="3 3" />
-                <line x1="190" y1="0" x2="190" y2="195" stroke="var(--bs-rule)" strokeWidth="0.75" strokeDasharray="3 3" />
-                <line x1="310" y1="0" x2="310" y2="195" stroke="var(--bs-rule)" strokeWidth="0.75" strokeDasharray="3 3" />
-
-                {WORLD_NODES.map((node) => {
-                  const profile = countries.find((c) => c.id === node.id);
-                  if (!profile) return null;
-                  const isActive =
-                    region.id === node.id || region.countryCode === profile.countryCode;
-                  return (
-                    <g
-                      key={node.id}
-                      role="button"
-                      tabIndex={0}
-                      className="map-clickable"
-                      aria-label={`Select ${profile.name}, median grade ${profile.medianGrade.toFixed(1)}`}
+          ) : (
+            <>
+              <div className="map-nav-row">
+                <div className="map-scope-tabs" role="group" aria-label="Zoom level">
+                  <button
+                    type="button"
+                    className={`map-tab ${mapScope === "world" ? "map-tab--active" : ""}`}
+                    onClick={() => setMapScope("world")}
+                  >
+                    World
+                  </button>
+                  <button
+                    type="button"
+                    className={`map-tab ${mapScope === "us" ? "map-tab--active" : ""}`}
+                    onClick={() => setMapScope("us")}
+                  >
+                    US States
+                  </button>
+                  {mapScope === "state" && mapData?.title && (
+                    <button
+                      type="button"
+                      className="map-tab map-tab--active"
                       onClick={() => {
-                        pickRegion(node.id, false);
-                        if (node.id === "us") setMapScope("us");
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          pickRegion(node.id, false);
-                          if (node.id === "us") setMapScope("us");
-                        }
+                        if (mapData.stateId) selectById(mapData.stateId, true);
                       }}
                     >
-                      <rect
-                        x={node.x}
-                        y={node.y}
-                        width={node.w}
-                        height={node.h}
-                        fill={isActive ? "var(--bs-accent)" : "var(--bs-surface)"}
-                        stroke={isActive ? "var(--bs-ink)" : "var(--bs-control-line)"}
-                        strokeWidth={isActive ? 2 : 1}
-                      />
-                      <text
-                        x={node.x + node.w / 2}
-                        y={node.y + node.h / 2 - 3}
-                        textAnchor="middle"
-                        fontSize="11"
-                        fontWeight="800"
-                        fill={isActive ? "var(--bs-on-accent)" : "var(--bs-ink)"}
-                      >
-                        {profile.shortName}
-                      </text>
-                      <text
-                        x={node.x + node.w / 2}
-                        y={node.y + node.h / 2 + 12}
-                        textAnchor="middle"
-                        fontSize="9.5"
-                        fill={isActive ? "var(--bs-on-accent)" : "var(--bs-muted)"}
-                      >
-                        G{profile.medianGrade.toFixed(1)}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
-            </div>
-          ) : (
-            <div className="us-tile-map" role="group" aria-label="United States map">
-              {usStates.map((st) => {
-                const isSelected =
-                  region.id === st.id || activeStateId === st.id;
-                const intensity = Math.min(
-                  1,
-                  Math.max(0.15, (st.medianGrade - 6.8) / 3.2)
-                );
-                return (
-                  <button
-                    key={st.id}
-                    type="button"
-                    className={`us-tile ${isSelected ? "us-tile--active" : ""}`}
-                    style={{
-                      gridColumn: (st.usTile?.col ?? 0) + 1,
-                      gridRow: (st.usTile?.row ?? 0) + 1,
-                      ["--tile-tone" as string]: intensity.toFixed(2),
-                    }}
-                    title={`${st.name}: median Grade ${st.medianGrade.toFixed(1)}`}
-                    aria-label={`${st.name}, median grade ${st.medianGrade.toFixed(1)}`}
-                    aria-pressed={isSelected}
-                    onClick={() => pickRegion(st.id, false)}
-                  >
-                    {st.abbr}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                      {mapData.title} (all)
+                    </button>
+                  )}
+                </div>
 
-          {/* Local municipalities / counties for the selected state or country */}
-          {!query.trim() && localOptions.length > 0 && (
-            <div className="local-strip">
-              {localOptions.map((loc) => (
-                <button
-                  key={loc.id}
-                  type="button"
-                  className={`local-chip tabular ${
-                    region.id === loc.id ? "local-chip--active" : ""
-                  }`}
-                  onClick={() => pickRegion(loc.id, true)}
-                >
-                  <span>{loc.shortName.replace(/, [A-Z]{2}$/, "")}</span>
-                  <span className="local-chip__grade">
-                    G{loc.medianGrade.toFixed(1)}
-                  </span>
-                </button>
-              ))}
-            </div>
+                {mapScope === "us" && (
+                  <button
+                    type="button"
+                    className="map-quick-link"
+                    onClick={() => selectById("us", true)}
+                  >
+                    Use National US
+                  </button>
+                )}
+              </div>
+
+              <div className="map-canvas-box">
+                {loadingMap && !mapData ? (
+                  <div className="map-loading">Loading map...</div>
+                ) : mapData ? (
+                  <svg
+                    className="geo-svg"
+                    viewBox={mapData.viewBox}
+                    preserveAspectRatio="xMidYMid meet"
+                    role="img"
+                    aria-label={`${mapData.title} interactive map`}
+                    onMouseLeave={() => setHovered(null)}
+                  >
+                    {mapData.features.map((feat) => {
+                      const clickable = Boolean(feat.regionId);
+                      const isSelected =
+                        feat.regionId === region.id ||
+                        (mapScope === "us" &&
+                          feat.regionId === activeParentStateId) ||
+                        (mapScope === "world" &&
+                          ((feat.regionId === "us" &&
+                            region.countryCode === "US") ||
+                            (feat.regionId === "ca" &&
+                              region.countryCode === "CA") ||
+                            (feat.regionId === "uk" &&
+                              region.countryCode === "GB") ||
+                            (feat.regionId === "au" &&
+                              region.countryCode === "AU")));
+
+                      return (
+                        <path
+                          key={feat.id}
+                          d={feat.d}
+                          className={
+                            !clickable
+                              ? "geo-land"
+                              : isSelected
+                                ? "geo-region geo-region--active"
+                                : "geo-region"
+                          }
+                          onMouseEnter={() => {
+                            if (clickable) setHovered(feat);
+                          }}
+                          onClick={() => {
+                            if (clickable) handleFeatureClick(feat);
+                          }}
+                        >
+                          {clickable && (
+                            <title>
+                              {feat.name}
+                              {feat.medianGrade
+                                ? ` · Median G${feat.medianGrade.toFixed(1)}`
+                                : ""}
+                            </title>
+                          )}
+                        </path>
+                      );
+                    })}
+                  </svg>
+                ) : null}
+              </div>
+
+              <div className="map-status-footer tabular">
+                {hovered ? (
+                  <>
+                    <strong>{hovered.name}</strong>
+                    <span>
+                      {hovered.medianGrade
+                        ? `Med. G${hovered.medianGrade.toFixed(1)}`
+                        : ""}
+                      {mapScope === "us" ? " · click to inspect counties" : ""}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <strong>{region.name}</strong>
+                    <span>
+                      Med. G{region.medianGrade.toFixed(1)} ·{" "}
+                      {region.lowLiteracyShare}% ≤G6
+                    </span>
+                  </>
+                )}
+              </div>
+            </>
           )}
         </div>
       )}

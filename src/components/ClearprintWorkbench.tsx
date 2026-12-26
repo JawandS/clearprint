@@ -20,6 +20,7 @@ import {
   estimatedReachForGrade,
   getRegionById,
   REGIONS,
+  type RegionProfile,
   targetGradeForReach,
 } from "@/lib/regions";
 import { SAMPLE_DRAFTS } from "@/lib/samples";
@@ -54,9 +55,9 @@ const CATEGORY_META: Record<IssueCategory, string> = {
 };
 
 const REWRITE_MODE_LABELS: Record<RewriteMode, string> = {
-  preserve_voice: "Voice",
-  campaign_direct: "Campaign",
-  plain_civic: "Civic",
+  preserve_voice: "Keep My Tone",
+  campaign_direct: "Persuasive / Campaign",
+  plain_civic: "Plain Civic Standard",
 };
 
 function predictAutoModel(
@@ -90,7 +91,9 @@ export function ClearprintWorkbench({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogReason, setDialogReason] = useState<string | null>(null);
 
-  const [regionId, setRegionId] = useState<string>(DEFAULT_REGION_ID);
+  const [region, setRegion] = useState<RegionProfile>(
+    () => getRegionById(DEFAULT_REGION_ID) ?? REGIONS[0]
+  );
   const [targetReach, setTargetReach] = useState<number>(80);
   const [draft, setDraft] = useState<string>(SAMPLE_DRAFTS[0].text);
   const [selectedSample, setSelectedSample] = useState<string>(
@@ -118,11 +121,6 @@ export function ClearprintWorkbench({
 
   const cardRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const markRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-
-  const region = useMemo(
-    () => getRegionById(regionId) ?? REGIONS[0],
-    [regionId]
-  );
 
   const metrics = useMemo(() => analyzeReadability(draft), [draft]);
   const targetGrade = useMemo(
@@ -196,7 +194,8 @@ export function ClearprintWorkbench({
     const sample = SAMPLE_DRAFTS.find((s) => s.id === sampleIdValue);
     if (!sample) return;
     setDraft(sample.text);
-    setRegionId(sample.recommendedRegionId);
+    const nextRegion = getRegionById(sample.recommendedRegionId);
+    if (nextRegion) setRegion(nextRegion);
     setTargetReach(sample.recommendedReach);
     setAnalysis(null);
     setRewrite(null);
@@ -416,6 +415,7 @@ export function ClearprintWorkbench({
   };
 
   const isApiReady = access.unlocked && access.configured;
+  const busy = analyzing || rewriting;
   const gapToneClass =
     metrics.wordCount === 0
       ? ""
@@ -435,10 +435,8 @@ export function ClearprintWorkbench({
             Clearprint<span className="brand-tld">.</span>
           </h1>
           <InfoTip label="About Clearprint">
-            Calibrate copy to local adult reading-level distributions.
-            <br />
-            Literacy curves modeled from NCES PIAAC and U.S. Census ACS
-            attainment benchmarks. Strict OpenAI routing with zero fallback.
+            Tests drafts against local adult reading levels (NCES PIAAC + U.S.
+            Census ACS).
           </InfoTip>
         </div>
 
@@ -471,26 +469,12 @@ export function ClearprintWorkbench({
         <span>Mobile preview · desktop opens side-by-side copy desk</span>
       </div>
 
-      {errorMessage && (
-        <div className="alert-strip" role="alert">
-          <p className="alert-strip__copy">{errorMessage}</p>
-          <button
-            type="button"
-            className="icon-btn icon-btn--sm"
-            aria-label="Dismiss error"
-            onClick={() => setErrorMessage(null)}
-          >
-            <CloseIcon size={15} />
-          </button>
-        </div>
-      )}
-
       <main>
         <section className="calibration-bar" aria-label="Audience target">
           <RegionMapPicker
             region={region}
-            onSelectRegion={(nextId) => {
-              setRegionId(nextId);
+            onSelectRegion={(nextRegion) => {
+              setRegion(nextRegion);
               setAnalysis(null);
               setRewrite(null);
               setSelectedAnnotationId(null);
@@ -505,20 +489,14 @@ export function ClearprintWorkbench({
         </section>
 
         <div className="workbench-grid">
-          {/* Left Column: Simplified Metrics + Manuscript + Action Bar */}
+          {/* Left Column: Clean 3-Metric Strip + Manuscript + Controls */}
           <section className="manuscript-column" aria-label="Draft workspace">
             <div className="metrics-strip tabular">
-              <div className="metric-cell">
-                <div className="metric-head">
-                  <span className="metric-label">Draft</span>
-                  <InfoTip label="Draft readability details">
-                    Flesch-Kincaid Grade {metrics.fleschKincaidGrade.toFixed(1)} ·
-                    Gunning Fog {metrics.gunningFog.toFixed(1)}
-                    <br />
-                    {metrics.wordCount} words · {metrics.avgWordsPerSentence}{" "}
-                    words/sentence · {metrics.complexWordPercent}% complex words
-                  </InfoTip>
-                </div>
+              <div
+                className="metric-cell"
+                title={`${metrics.wordCount} words · ${metrics.avgWordsPerSentence} words/sentence · ${metrics.complexWordPercent}% complex words`}
+              >
+                <span className="metric-label">Draft</span>
                 <span className="metric-value">
                   {metrics.wordCount > 0
                     ? `G${metrics.fleschKincaidGrade.toFixed(1)}`
@@ -527,27 +505,14 @@ export function ClearprintWorkbench({
               </div>
 
               <div className="metric-cell">
-                <div className="metric-head">
-                  <span className="metric-label">Reach</span>
-                  <InfoTip label="Estimated local reach details">
-                    Estimated share of adults in {region.shortName} reading
-                    comfortably at G{metrics.fleschKincaidGrade.toFixed(1)}{" "}
-                    (target {targetReach}%).
-                  </InfoTip>
-                </div>
+                <span className="metric-label">Reach</span>
                 <span className={`metric-value ${gapToneClass}`}>
                   {metrics.wordCount > 0 ? `${estimatedReach}%` : "--"}
                 </span>
               </div>
 
               <div className="metric-cell">
-                <div className="metric-head">
-                  <span className="metric-label">Gap</span>
-                  <InfoTip label="Grade gap details">
-                    Draft G{metrics.fleschKincaidGrade.toFixed(1)} minus target G
-                    {targetGrade.toFixed(1)}.
-                  </InfoTip>
-                </div>
+                <span className="metric-label">Gap</span>
                 <span className={`metric-value ${gapToneClass}`}>
                   {metrics.wordCount === 0
                     ? "--"
@@ -559,34 +524,45 @@ export function ClearprintWorkbench({
             </div>
 
             <div className="toolbar-row">
-              <div className="tab-group" role="tablist" aria-label="View mode">
-                <button
-                  type="button"
-                  role="tab"
-                  className="tab-btn"
-                  aria-selected={activeTab === "edit"}
-                  onClick={() => setActiveTab("edit")}
-                >
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  className="tab-btn tabular"
-                  aria-selected={activeTab === "annotated"}
-                  onClick={() => setActiveTab("annotated")}
-                >
-                  Highlights{analysis ? ` (${analysis.annotations.length})` : ""}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  className="tab-btn"
-                  aria-selected={activeTab === "diff"}
-                  onClick={() => setActiveTab("diff")}
-                >
-                  Diff
-                </button>
+              <div className="toolbar-left">
+                <div className="tab-group" role="tablist" aria-label="View mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    className="tab-btn"
+                    aria-selected={activeTab === "edit"}
+                    onClick={() => setActiveTab("edit")}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    className="tab-btn tabular"
+                    aria-selected={activeTab === "annotated"}
+                    onClick={() => setActiveTab("annotated")}
+                  >
+                    Highlights{analysis ? ` (${analysis.annotations.length})` : ""}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    className="tab-btn"
+                    aria-selected={activeTab === "diff"}
+                    onClick={() => setActiveTab("diff")}
+                  >
+                    Diff
+                  </button>
+                </div>
+
+                <InfoTip label="View modes explained">
+                  <strong>Edit:</strong> write or paste draft text.
+                  <br />
+                  <strong>Highlights:</strong> click flagged spans to inspect and
+                  apply inline fixes.
+                  <br />
+                  <strong>Diff:</strong> compare a full rewrite word by word.
+                </InfoTip>
               </div>
 
               <div className="toolbar-right">
@@ -628,6 +604,13 @@ export function ClearprintWorkbench({
             </div>
 
             <div className="manuscript-surface">
+              {/* Zero-layout-shift reserved progress bar */}
+              <div
+                className={`surface-progress ${busy ? "surface-progress--active" : ""}`}
+                role={busy ? "progressbar" : undefined}
+                aria-label={busy ? "Running OpenAI request" : undefined}
+              />
+
               {activeTab === "edit" && (
                 <div>
                   <label htmlFor={draftId} className="visually-hidden">
@@ -725,7 +708,7 @@ export function ClearprintWorkbench({
                   type="button"
                   className="btn btn-primary"
                   onClick={handleAnalyze}
-                  disabled={analyzing || rewriting || metrics.wordCount < 4}
+                  disabled={busy || metrics.wordCount < 4}
                 >
                   <ScanIcon size={16} />
                   {analyzing ? "Analyzing..." : "Analyze"}
@@ -735,7 +718,7 @@ export function ClearprintWorkbench({
                   type="button"
                   className="btn btn-accent"
                   onClick={handleRewrite}
-                  disabled={analyzing || rewriting || metrics.wordCount < 4}
+                  disabled={busy || metrics.wordCount < 4}
                 >
                   <RewriteIcon size={16} />
                   {rewriting ? "Rewriting..." : "Rewrite"}
@@ -744,7 +727,7 @@ export function ClearprintWorkbench({
 
               <div className="action-group">
                 <label htmlFor={toneId} className="visually-hidden">
-                  Rewrite tone
+                  Rewrite style
                 </label>
                 <select
                   id={toneId}
@@ -762,7 +745,7 @@ export function ClearprintWorkbench({
                 </select>
 
                 <label htmlFor={routerId} className="visually-hidden">
-                  Model router tier
+                  OpenAI model router
                 </label>
                 <select
                   id={routerId}
@@ -780,24 +763,22 @@ export function ClearprintWorkbench({
                   <option value="deep">Deep · {access.models.deep}</option>
                 </select>
 
-                <InfoTip label="Model routing rules">
-                  <strong>Auto router:</strong> short aligned drafts use{" "}
-                  <code>{access.models.fast}</code>; rewrites and medium drafts
-                  use <code>{access.models.standard}</code>; long or wide-gap
-                  drafts use <code>{access.models.deep}</code>.
+                <InfoTip label="Rewrite styles and model router">
+                  <strong>Keep My Tone:</strong> preserves style, lowers friction.
+                  <br />
+                  <strong>Persuasive:</strong> direct, action-driven phrasing.
+                  <br />
+                  <strong>Plain Civic:</strong> neutral public-service clarity.
+                  <br />
+                  <strong>Router:</strong> picks <code>{access.models.fast}</code>,{" "}
+                  <code>{access.models.standard}</code>, or{" "}
+                  <code>{access.models.deep}</code> by length and grade gap.
                 </InfoTip>
               </div>
             </div>
-
-            {(analyzing || rewriting) && (
-              <progress
-                className="progress-bar"
-                aria-label={analyzing ? "Analyzing copy" : "Rewriting copy"}
-              />
-            )}
           </section>
 
-          {/* Right Column: Quiet, High-Signal Feedback Desk */}
+          {/* Right Column: Editorial Feedback Inspector */}
           <aside className="inspector-column" aria-label="Feedback">
             <div className="inspector-head">
               <h2 className="inspector-title">Feedback</h2>
@@ -913,6 +894,21 @@ export function ClearprintWorkbench({
           </aside>
         </div>
       </main>
+
+      {/* Fixed-position overlay toast: zero layout shift */}
+      {errorMessage && (
+        <div className="toast-alert" role="alert">
+          <p className="toast-alert__copy">{errorMessage}</p>
+          <button
+            type="button"
+            className="icon-btn icon-btn--sm"
+            aria-label="Dismiss error"
+            onClick={() => setErrorMessage(null)}
+          >
+            <CloseIcon size={15} />
+          </button>
+        </div>
+      )}
 
       <AccessDialog
         open={dialogOpen}

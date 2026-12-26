@@ -4,7 +4,7 @@ import path from "path";
 import { cookies } from "next/headers";
 
 export const SESSION_COOKIE_NAME = "clearprint_session";
-const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 90; // 90 days
 const KEY_FILE_PATH = path.join(
   process.env.CLEARPRINT_DATA_DIR?.trim() || "/tmp",
   ".clearprint-openai-key.enc"

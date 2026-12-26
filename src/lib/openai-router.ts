@@ -47,9 +47,9 @@ export interface RouterConfig {
 
 export function getRouterModels(): RouterConfig {
   return {
-    fast: process.env.OPENAI_MODEL_FAST?.trim() || "gpt-4.1-mini",
-    standard: process.env.OPENAI_MODEL_STANDARD?.trim() || "gpt-4.1",
-    deep: process.env.OPENAI_MODEL_DEEP?.trim() || "gpt-5",
+    fast: process.env.OPENAI_MODEL_FAST?.trim() || "gpt-5.4-nano",
+    standard: process.env.OPENAI_MODEL_STANDARD?.trim() || "gpt-5.4-mini",
+    deep: process.env.OPENAI_MODEL_DEEP?.trim() || "gpt-5.4",
   };
 }
 
@@ -101,8 +101,8 @@ export function selectModel(params: {
       tier: preference,
       model,
       overridden: true,
-      reasoningEffort: isReasoningModel(model) ? "low" : null,
-      reasons: [`Manual tier override: ${preference} (${model}).`],
+      reasoningEffort: preference === "deep" && isReasoningModel(model) ? "low" : null,
+      reasons: [`Manual tier: ${preference} (${model}).`],
     };
   }
 
@@ -115,10 +115,10 @@ export function selectModel(params: {
   ) {
     if (wordCount > 420) reasons.push(`Long draft (${wordCount} words)`);
     if (gradeGap >= 4.5) {
-      reasons.push(`Large reading-level gap (+${gradeGap.toFixed(1)} grades)`);
+      reasons.push(`Wide grade gap (+${gradeGap.toFixed(1)})`);
     }
     if (task === "rewrite" && wordCount > 220 && gradeGap >= 3.0) {
-      reasons.push("Substantial multi-paragraph rewrite calibration");
+      reasons.push("Multi-paragraph rewrite calibration");
     }
     const model = models.deep;
     return {
@@ -131,28 +131,28 @@ export function selectModel(params: {
   }
 
   if (task === "rewrite" || wordCount > 130 || gradeGap >= 2.0) {
-    if (task === "rewrite") reasons.push("Full rewrite requires voice preservation");
+    if (task === "rewrite") reasons.push("Full rewrite");
     if (wordCount > 130) reasons.push(`Medium draft (${wordCount} words)`);
     if (gradeGap >= 2.0) {
-      reasons.push(`Moderate reading-level gap (+${gradeGap.toFixed(1)} grades)`);
+      reasons.push(`Moderate grade gap (+${gradeGap.toFixed(1)})`);
     }
     const model = models.standard;
     return {
       tier: "standard",
       model,
       overridden: false,
-      reasoningEffort: isReasoningModel(model) ? "low" : null,
+      reasoningEffort: null,
       reasons,
     };
   }
 
-  reasons.push(`Concise draft (${wordCount} words) with close grade alignment`);
+  reasons.push(`Short draft (${wordCount} words)`);
   const model = models.fast;
   return {
     tier: "fast",
     model,
     overridden: false,
-    reasoningEffort: isReasoningModel(model) ? "low" : null,
+    reasoningEffort: null,
     reasons,
   };
 }
@@ -355,7 +355,9 @@ export async function analyzeCopyWithOpenAI(params: {
       model: decision.model,
       ...(decision.reasoningEffort
         ? { reasoning_effort: decision.reasoningEffort }
-        : { temperature: 0.25 }),
+        : !isReasoningModel(decision.model)
+          ? { temperature: 0.25 }
+          : {}),
       response_format: {
         type: "json_schema",
         json_schema: {
@@ -467,7 +469,9 @@ export async function rewriteCopyWithOpenAI(params: {
       model: decision.model,
       ...(decision.reasoningEffort
         ? { reasoning_effort: decision.reasoningEffort }
-        : { temperature: 0.35 }),
+        : !isReasoningModel(decision.model)
+          ? { temperature: 0.35 }
+          : {}),
       response_format: {
         type: "json_schema",
         json_schema: {

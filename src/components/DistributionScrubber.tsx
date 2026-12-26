@@ -2,13 +2,11 @@
 
 import { useId, useMemo } from "react";
 import {
-  describeGradeBand,
   estimatedReachForGrade,
   getGradeDistribution,
   type RegionProfile,
   targetGradeForReach,
 } from "@/lib/regions";
-import { InfoTip } from "./InfoTip";
 
 interface DistributionScrubberProps {
   region: RegionProfile;
@@ -31,7 +29,6 @@ export function DistributionScrubber({
     [region, targetReach]
   );
   const distribution = useMemo(() => getGradeDistribution(region), [region]);
-  const readerPercentile = 100 - targetReach;
 
   const gradeToX = (grade: number) => {
     const clamped = Math.min(Math.max(grade, 3), 15);
@@ -55,15 +52,9 @@ export function DistributionScrubber({
             Target
           </label>
           <span className="scrubber-grade">G{targetGrade.toFixed(1)}</span>
-          <span className="scrubber-reach">{targetReach}% reach</span>
-          <InfoTip label="About target reading grade and distribution">
-            <strong>{readerPercentile}th-percentile reader</strong> in{" "}
-            {region.shortName} ({describeGradeBand(targetGrade)}).
-            <br />
-            Shaded bars show the {targetReach}% of adults who read comfortably
-            at or above Grade {targetGrade.toFixed(1)}. Click any bar or drag
-            the ticks to calibrate.
-          </InfoTip>
+          <span className="scrubber-reach">
+            {targetReach}% of adults ({100 - targetReach}th pct)
+          </span>
         </div>
 
         <div className="scrubber-legend">
@@ -80,18 +71,17 @@ export function DistributionScrubber({
         </div>
       </div>
 
-      {/* Unified interactive histogram */}
       <svg
         className="scrubber-svg"
-        viewBox="0 0 380 78"
+        viewBox="0 0 380 76"
         role="img"
-        aria-label={`Adult reading distribution for ${region.name}. Target Grade ${targetGrade.toFixed(1)} reaches ${targetReach} percent of adults.`}
+        aria-label={`Reading grade distribution for ${region.name}. Target Grade ${targetGrade.toFixed(1)} reaches ${targetReach} percent of adults.`}
       >
         <line
           x1="10"
-          y1="62"
+          y1="60"
           x2="370"
-          y2="62"
+          y2="60"
           stroke="var(--bs-rule-strong)"
           strokeWidth="1.5"
         />
@@ -107,12 +97,10 @@ export function DistributionScrubber({
               className="map-clickable"
               onClick={() => handleBarClick(bucket.grade)}
             >
-              <title>
-                Grade {bucket.label}: click to set target near Grade {bucket.label}
-              </title>
+              <title>Grade {bucket.label}</title>
               <rect
                 x={x - barWidth / 2}
-                y={62 - barHeight}
+                y={60 - barHeight}
                 width={barWidth}
                 height={barHeight}
                 fill={covered ? "var(--bs-accent)" : "var(--bs-rule)"}
@@ -121,7 +109,7 @@ export function DistributionScrubber({
               {bucket.grade % 2 === 1 && (
                 <text
                   x={x}
-                  y="74"
+                  y="73"
                   textAnchor="middle"
                   fontSize="9"
                   fill="var(--bs-muted)"
@@ -134,23 +122,21 @@ export function DistributionScrubber({
           );
         })}
 
-        {/* Target marker */}
         <line
           x1={targetX}
           y1="6"
           x2={targetX}
-          y2="62"
+          y2="60"
           stroke="var(--bs-accent)"
           strokeWidth="2.5"
         />
 
-        {/* Draft marker */}
         {draftX !== null && (
           <line
             x1={draftX}
             y1="10"
             x2={draftX}
-            y2="62"
+            y2="60"
             stroke="var(--bs-ink)"
             strokeWidth="2"
             strokeDasharray="3 2"
@@ -158,12 +144,11 @@ export function DistributionScrubber({
         )}
       </svg>
 
-      {/* Docked range scrubber with clickable tick marks */}
       <div className="tick-slider-wrap">
         <input
           id={sliderId}
           type="range"
-          className="range-slider range-slider--compact"
+          className="range-slider"
           min={50}
           max={95}
           step={5}
@@ -171,7 +156,7 @@ export function DistributionScrubber({
           aria-valuetext={`${targetReach}% adult reach, target grade ${targetGrade.toFixed(1)}`}
           onChange={(e) => onTargetReachChange(Number(e.target.value))}
         />
-        <div className="tick-row tabular" role="group" aria-label="Reach ticks">
+        <div className="tick-row tabular" role="group" aria-label="Reach presets">
           {TICKS.map((tick) => {
             const pct = ((tick - 50) / 45) * 100;
             const active = targetReach === tick;
@@ -182,7 +167,7 @@ export function DistributionScrubber({
                 className={`tick-mark ${active ? "tick-mark--active" : ""}`}
                 style={{ left: `${pct}%` }}
                 onClick={() => onTargetReachChange(tick)}
-                aria-label={`Set target reach to ${tick}%`}
+                aria-label={`Set reach to ${tick}%`}
               >
                 <span className="tick-notch" aria-hidden="true" />
                 <span>{tick}%</span>
