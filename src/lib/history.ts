@@ -1,5 +1,18 @@
+import type { LinkedInSpecificEdit } from "./linkedin-astra";
 import type { AnalysisResult, RewriteResult } from "./openai-router";
 import type { RegionProfile } from "./regions";
+
+export interface SavedLinkedInTurn {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  selectionPreview?: string | null;
+  hadImage?: boolean;
+  edits?: LinkedInSpecificEdit[];
+  appliedIds?: string[];
+  model?: string;
+  latencyMs?: number;
+}
 
 export interface HistoryEntry {
   id: string;
@@ -9,6 +22,7 @@ export interface HistoryEntry {
   targetReach: number;
   draft: string;
   firstComment?: string;
+  linkedInTurns?: SavedLinkedInTurn[];
   snippet: string;
   draftGrade: number;
   targetGrade: number;

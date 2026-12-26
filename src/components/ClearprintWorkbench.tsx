@@ -6,6 +6,7 @@ import {
   type HistoryEntry,
   loadHistory,
   makeSnippet,
+  type SavedLinkedInTurn,
   saveHistory,
 } from "@/lib/history";
 import type {
@@ -117,6 +118,8 @@ export function ClearprintWorkbench({
   const [appMode, setAppMode] = useState<AppMode>("readability");
   const [linkedInPost, setLinkedInPost] = useState<string>("");
   const [linkedInComment, setLinkedInComment] = useState<string>("");
+  const [linkedInTurns, setLinkedInTurns] = useState<SavedLinkedInTurn[]>([]);
+  const [linkedInSessionId, setLinkedInSessionId] = useState<string | null>(null);
 
   const [access, setAccess] = useState<AccessStatus>(initialStatus);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -287,13 +290,53 @@ export function ClearprintWorkbench({
     saveHistory([]);
   };
 
+  const upsertLinkedInHistory = useCallback(
+    (meta: {
+      post: string;
+      firstComment: string;
+      turns: SavedLinkedInTurn[];
+      wordCount: number;
+      model: string;
+    }) => {
+      const id =
+        linkedInSessionId ??
+        `li-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      if (!linkedInSessionId) setLinkedInSessionId(id);
+
+      setHistory((prev) => {
+        const entry: HistoryEntry = {
+          id,
+          createdAt: Date.now(),
+          kind: "linkedin",
+          region,
+          targetReach: 80,
+          draft: meta.post,
+          firstComment: meta.firstComment,
+          linkedInTurns: meta.turns,
+          snippet: makeSnippet(meta.post || "LinkedIn draft"),
+          draftGrade: 0,
+          targetGrade: 0,
+          estimatedReach: meta.wordCount,
+          model: meta.model,
+        };
+        const withoutCurrent = prev.filter((item) => item.id !== id);
+        const next = [entry, ...withoutCurrent].slice(0, 25);
+        saveHistory(next);
+        return next;
+      });
+    },
+    [linkedInSessionId, region]
+  );
+
   const restoreHistoryEntry = (entry: HistoryEntry) => {
     if (entry.kind === "linkedin") {
       setAppMode("linkedin");
       setLinkedInPost(entry.draft);
       setLinkedInComment(entry.firstComment ?? "");
+      setLinkedInTurns(entry.linkedInTurns ?? []);
+      setLinkedInSessionId(entry.id);
       setHistoryOpen(false);
-      setAnnouncement("Restored LinkedIn draft.");
+      setAnnouncement("Restored LinkedIn draft and Astra chat.");
       return;
     }
     setAppMode("readability");
@@ -805,7 +848,7 @@ export function ClearprintWorkbench({
                             </strong>
                             <span>
                               {entry.kind === "linkedin"
-                                ? `${formatRelativeTime(entry.createdAt)}`
+                                ? `${entry.linkedInTurns?.length ?? 0} msgs · ${formatRelativeTime(entry.createdAt)}`
                                 : `G${entry.draftGrade.toFixed(1)} · ${entry.estimatedReach}% · ${formatRelativeTime(entry.createdAt)}`}
                             </span>
                           </div>
@@ -871,27 +914,22 @@ export function ClearprintWorkbench({
             access={access}
             post={linkedInPost}
             firstComment={linkedInComment}
+            turns={linkedInTurns}
             onPostChange={setLinkedInPost}
             onFirstCommentChange={setLinkedInComment}
+            onTurnsChange={setLinkedInTurns}
+            onClearSession={() => {
+              setLinkedInPost("");
+              setLinkedInComment("");
+              setLinkedInTurns([]);
+              setLinkedInSessionId(null);
+            }}
             onOpenAccess={(reason) => openAccessModal(reason)}
             onAccessPatch={(patch) =>
               setAccess((prev) => ({ ...prev, ...patch }))
             }
             onError={(msg) => setErrorMessage(msg)}
-            onSaveHistory={(meta) => {
-              pushHistory({
-                kind: "linkedin",
-                region,
-                targetReach: 80,
-                draft: meta.post,
-                firstComment: meta.firstComment,
-                snippet: makeSnippet(meta.post || "LinkedIn draft"),
-                draftGrade: 0,
-                targetGrade: 0,
-                estimatedReach: 0,
-                model: meta.model,
-              });
-            }}
+            onSaveHistory={upsertLinkedInHistory}
             onAnnounce={setAnnouncement}
           />
         ) : (

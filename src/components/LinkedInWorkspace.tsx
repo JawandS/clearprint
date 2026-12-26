@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { SavedLinkedInTurn } from "@/lib/history";
 import type {
   LinkedInChatMessage,
   LinkedInChatResult,
@@ -23,30 +24,24 @@ import {
 } from "./Icons";
 import { InfoTip } from "./InfoTip";
 
-interface ChatTurn {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  selectionPreview?: string | null;
-  hadImage?: boolean;
-  edits?: LinkedInSpecificEdit[];
-  appliedIds?: string[];
-  model?: string;
-  latencyMs?: number;
-}
+type ChatTurn = SavedLinkedInTurn;
 
 interface LinkedInWorkspaceProps {
   access: AccessStatus;
   post: string;
   firstComment: string;
+  turns: ChatTurn[];
   onPostChange: (next: string) => void;
   onFirstCommentChange: (next: string) => void;
+  onTurnsChange: (next: ChatTurn[]) => void;
+  onClearSession: () => void;
   onOpenAccess: (reason: string) => void;
   onAccessPatch: (patch: Partial<AccessStatus>) => void;
   onError: (msg: string) => void;
   onSaveHistory: (meta: {
     post: string;
     firstComment: string;
+    turns: ChatTurn[];
     wordCount: number;
     model: string;
   }) => void;
@@ -96,8 +91,11 @@ export function LinkedInWorkspace({
   access,
   post,
   firstComment,
+  turns,
   onPostChange,
   onFirstCommentChange,
+  onTurnsChange,
+  onClearSession,
   onOpenAccess,
   onAccessPatch,
   onError,
@@ -120,7 +118,6 @@ export function LinkedInWorkspace({
   const [imageName, setImageName] = useState<string>("");
   const [dragActive, setDragActive] = useState(false);
 
-  const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [sending, setSending] = useState(false);
   const [copiedPost, setCopiedPost] = useState(false);
@@ -234,7 +231,7 @@ export function LinkedInWorkspace({
     };
 
     const nextTurns = [...turns, userTurn];
-    setTurns(nextTurns);
+    onTurnsChange(nextTurns);
     setChatInput("");
     setSending(true);
 
@@ -290,7 +287,7 @@ export function LinkedInWorkspace({
       const contentType = response.headers.get("content-type") ?? "";
       if (!response.ok || !contentType.includes("text/event-stream") || !response.body) {
         const errData = await response.json().catch(() => ({}));
-        setTurns(turns); // Roll back failed user bubble cleanly
+        onTurnsChange(turns); // Roll back failed user bubble cleanly
         if (errData.code === "PASSPHRASE_REQUIRED") {
           onAccessPatch({ unlocked: false });
           onOpenAccess(errData.error);
@@ -338,7 +335,7 @@ export function LinkedInWorkspace({
               done: false,
             });
           } else if (ev.type === "error") {
-            setTurns(turns);
+            onTurnsChange(turns);
             if (ev.code === "OPENAI_KEY_MISSING") {
               onAccessPatch({ configured: false });
               onOpenAccess(ev.error);
@@ -362,10 +359,12 @@ export function LinkedInWorkspace({
           model: result.model,
           latencyMs: result.latencyMs,
         };
-        setTurns((prev) => [...prev, assistantTurn]);
+        const completedTurns = [...nextTurns, assistantTurn];
+        onTurnsChange(completedTurns);
         onSaveHistory({
           post,
           firstComment,
+          turns: completedTurns,
           wordCount: stats.wordCount,
           model: result.model,
         });
@@ -384,7 +383,7 @@ export function LinkedInWorkspace({
         onAnnounce("Astra reply ready.");
       }
     } catch {
-      setTurns(turns);
+      onTurnsChange(turns);
       onError("Network error calling /api/linkedin/chat.");
     } finally {
       window.clearInterval(ticker);
@@ -395,12 +394,16 @@ export function LinkedInWorkspace({
 
   const applySpecificEdit = (turnId: string, edit: LinkedInSpecificEdit) => {
     setUndoSnapshot({ post, firstComment });
+    let nextPost = post;
+    let nextComment = firstComment;
 
     if (edit.scope === "first_comment") {
-      onFirstCommentChange(edit.replacement);
+      nextComment = edit.replacement;
+      onFirstCommentChange(nextComment);
       setTab("preview");
     } else if (edit.scope === "full_post") {
-      onPostChange(edit.replacement);
+      nextPost = edit.replacement;
+      onPostChange(nextPost);
       setSelection(null);
     } else {
       const target = edit.originalQuote || selection?.text || "";
@@ -412,23 +415,24 @@ export function LinkedInWorkspace({
         typeof selection.end === "number" &&
         post.slice(selection.start, selection.end).trim() === target.trim()
       ) {
-        onPostChange(
+        nextPost =
           post.slice(0, selection.start) +
-            edit.replacement +
-            post.slice(selection.end)
-        );
+          edit.replacement +
+          post.slice(selection.end);
+        onPostChange(nextPost);
       } else if (target && post.includes(target)) {
-        onPostChange(post.replace(target, edit.replacement));
+        nextPost = post.replace(target, edit.replacement);
+        onPostChange(nextPost);
       } else {
         const lowerIdx = target
           ? post.toLowerCase().indexOf(target.toLowerCase())
           : -1;
         if (lowerIdx !== -1) {
-          onPostChange(
+          nextPost =
             post.slice(0, lowerIdx) +
-              edit.replacement +
-              post.slice(lowerIdx + target.length)
-          );
+            edit.replacement +
+            post.slice(lowerIdx + target.length);
+          onPostChange(nextPost);
         } else {
           onError("Could not locate that exact line in your current draft.");
           return;
@@ -437,13 +441,19 @@ export function LinkedInWorkspace({
       if (edit.scope === "selection") setSelection(null);
     }
 
-    setTurns((prev) =>
-      prev.map((t) =>
-        t.id === turnId
-          ? { ...t, appliedIds: [...(t.appliedIds ?? []), edit.id] }
-          : t
-      )
+    const updatedTurns = turns.map((t) =>
+      t.id === turnId
+        ? { ...t, appliedIds: [...(t.appliedIds ?? []), edit.id] }
+        : t
     );
+    onTurnsChange(updatedTurns);
+    onSaveHistory({
+      post: nextPost,
+      firstComment: nextComment,
+      turns: updatedTurns,
+      wordCount: analyzeLinkedInPost(nextPost).wordCount,
+      model: astraModel,
+    });
     onAnnounce(`Applied ${edit.title}.`);
   };
 
@@ -610,13 +620,13 @@ export function LinkedInWorkspace({
             <button
               type="button"
               className="icon-btn"
-              aria-label="Clear draft and image"
+              aria-label="Clear draft, image, and Astra conversation"
               onClick={() => {
-                onPostChange("");
-                onFirstCommentChange("");
                 setImageDataUrl(null);
                 setImageName("");
                 setSelection(null);
+                setUndoSnapshot(null);
+                onClearSession();
               }}
             >
               <TrashIcon size={16} />
@@ -795,7 +805,7 @@ export function LinkedInWorkspace({
               type="button"
               className="icon-btn icon-btn--sm"
               aria-label="Reset chat thread"
-              onClick={() => setTurns([])}
+              onClick={() => onTurnsChange([])}
             >
               <ResetIcon size={14} />
             </button>

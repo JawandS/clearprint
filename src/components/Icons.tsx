@@ -141,7 +141,10 @@ export function CloseIcon({ size = 16, ...props }: IconProps) {
 export function TrashIcon({ size = 16, ...props }: IconProps) {
   return (
     <svg {...baseProps(size, props)}>
-      <path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13" />
+      <path d="M3 6h18" />
+      <path d="M8 6V4h8v2" />
+      <path d="M5.5 6l1 14h11l1-14" />
+      <path d="M10 10.5v6M14 10.5v6" />
     </svg>
   );
 }
