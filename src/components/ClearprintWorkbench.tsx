@@ -1,12 +1,21 @@
 "use client";
 
-import { useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  formatRelativeTime,
+  type HistoryEntry,
+  loadHistory,
+  makeSnippet,
+  saveHistory,
+} from "@/lib/history";
 import type {
   AnalysisResult,
+  ModelTier,
   RewriteMode,
   RewriteResult,
   RouterConfig,
   RouterPreference,
+  StreamProgressEvent,
 } from "@/lib/openai-router";
 import {
   analyzeReadability,
@@ -28,6 +37,7 @@ import { AccessDialog, type AccessStatus } from "./AccessDialog";
 import { DistributionScrubber } from "./DistributionScrubber";
 import {
   CheckIcon,
+  ClockIcon,
   CloseIcon,
   CopyIcon,
   KeyIcon,
@@ -46,6 +56,15 @@ interface ClearprintWorkbenchProps {
 }
 
 type ManuscriptTab = "edit" | "annotated" | "diff";
+type RewriteViewMode = "clean" | "compare" | "redline";
+
+interface ProgressState {
+  active: boolean;
+  percent: number;
+  label: string;
+  elapsedMs: number;
+  done: boolean;
+}
 
 const CATEGORY_META: Record<IssueCategory, string> = {
   verbose: "Verbose",
@@ -60,12 +79,18 @@ const REWRITE_MODE_LABELS: Record<RewriteMode, string> = {
   plain_civic: "Plain Civic Standard",
 };
 
+const BENCHMARK_MS: Record<ModelTier, number> = {
+  fast: 10000,
+  standard: 13500,
+  deep: 26000,
+};
+
 function predictAutoModel(
   models: RouterConfig,
   task: "analyze" | "rewrite",
   wordCount: number,
   gradeGap: number
-): { tier: string; model: string } {
+): { tier: ModelTier; model: string } {
   if (
     wordCount > 420 ||
     gradeGap >= 4.5 ||
@@ -91,6 +116,10 @@ export function ClearprintWorkbench({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogReason, setDialogReason] = useState<string | null>(null);
 
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const historyWrapRef = useRef<HTMLDivElement | null>(null);
+
   const [region, setRegion] = useState<RegionProfile>(
     () => getRegionById(DEFAULT_REGION_ID) ?? REGIONS[0]
   );
@@ -106,6 +135,8 @@ export function ClearprintWorkbench({
 
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [rewrite, setRewrite] = useState<RewriteResult | null>(null);
+  const [rewriteDraft, setRewriteDraft] = useState<string>("");
+  const [rewriteView, setRewriteView] = useState<RewriteViewMode>("clean");
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<
     string | null
   >(null);
@@ -115,12 +146,47 @@ export function ClearprintWorkbench({
 
   const [analyzing, setAnalyzing] = useState(false);
   const [rewriting, setRewriting] = useState(false);
+  const [progress, setProgress] = useState<ProgressState>({
+    active: false,
+    percent: 0,
+    label: "",
+    elapsedMs: 0,
+    done: false,
+  });
+
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState<string>("");
   const [copiedRewrite, setCopiedRewrite] = useState(false);
 
   const cardRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const markRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  // Load saved analysis history on mount
+  useEffect(() => {
+    setHistory(loadHistory());
+  }, []);
+
+  // Close history overlay on outside click / Escape
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onDown = (event: PointerEvent) => {
+      if (
+        historyWrapRef.current &&
+        !historyWrapRef.current.contains(event.target as Node)
+      ) {
+        setHistoryOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setHistoryOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [historyOpen]);
 
   const metrics = useMemo(() => analyzeReadability(draft), [draft]);
   const targetGrade = useMemo(
@@ -167,8 +233,8 @@ export function ClearprintWorkbench({
 
   const diffTokens = useMemo(() => {
     if (!rewrite) return [];
-    return computeWordDiff(draft, rewrite.rewrittenText);
-  }, [draft, rewrite]);
+    return computeWordDiff(draft, rewriteDraft || rewrite.rewrittenText);
+  }, [draft, rewrite, rewriteDraft]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<IssueCategory, number> = {
@@ -183,6 +249,59 @@ export function ClearprintWorkbench({
     }
     return counts;
   }, [analysis]);
+
+  const pushHistory = useCallback(
+    (entry: Omit<HistoryEntry, "id" | "createdAt">) => {
+      setHistory((prev) => {
+        const next: HistoryEntry[] = [
+          {
+            ...entry,
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            createdAt: Date.now(),
+          },
+          ...prev,
+        ].slice(0, 25);
+        saveHistory(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const deleteHistoryItem = (id: string) => {
+    setHistory((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      saveHistory(next);
+      return next;
+    });
+  };
+
+  const clearAllHistory = () => {
+    setHistory([]);
+    saveHistory([]);
+  };
+
+  const restoreHistoryEntry = (entry: HistoryEntry) => {
+    setRegion(entry.region);
+    setTargetReach(entry.targetReach);
+    setDraft(entry.draft);
+    setSelectedSample("");
+    setAnalysis(entry.analysis ?? null);
+    setRewrite(entry.rewrite ?? null);
+    setRewriteDraft(entry.rewrite?.rewrittenText ?? "");
+    setRewriteView("clean");
+    setCategoryFilter("all");
+    setSelectedAnnotationId(entry.analysis?.annotations[0]?.id ?? null);
+    setActiveTab(
+      entry.kind === "rewrite" && entry.rewrite
+        ? "diff"
+        : entry.analysis
+          ? "annotated"
+          : "edit"
+    );
+    setHistoryOpen(false);
+    setAnnouncement(`Restored ${entry.region.shortName} analysis.`);
+  };
 
   const openAccessModal = (reason: string | null = null) => {
     setDialogReason(reason);
@@ -204,6 +323,142 @@ export function ClearprintWorkbench({
     setActiveTab("edit");
   };
 
+  /**
+   * Streams SSE progress events from /api/analyze or /api/rewrite while smoothly
+   * pacing the reasoning phase using real benchmark durations.
+   */
+  const runStreamedRequest = async <T,>(
+    endpoint: string,
+    payload: Record<string, unknown>,
+    initialRoute: { tier: ModelTier; model: string },
+    initialLabel: string
+  ): Promise<T | null> => {
+    const startedAt = Date.now();
+    let expectedMs = BENCHMARK_MS[initialRoute.tier];
+    let serverFloorPct = 8;
+    let currentLabel = initialLabel;
+
+    setProgress({
+      active: true,
+      percent: 8,
+      label: initialLabel,
+      elapsedMs: 0,
+      done: false,
+    });
+
+    const ticker = window.setInterval(() => {
+      const elapsed = Date.now() - startedAt;
+      // Smoothly advance during reasoning up to 46% before streaming tokens take over
+      const timeProgress =
+        12 + Math.round(34 * (1 - Math.exp(-elapsed / (expectedMs * 0.52))));
+      setProgress((prev) => {
+        if (!prev.active) return prev;
+        return {
+          ...prev,
+          elapsedMs: elapsed,
+          percent: Math.max(prev.percent, serverFloorPct, Math.min(46, timeProgress)),
+          label: currentLabel,
+        };
+      });
+    }, 120);
+
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const contentType = response.headers.get("content-type") ?? "";
+      if (!response.ok || !contentType.includes("text/event-stream") || !response.body) {
+        const errData = await response.json().catch(() => ({}));
+        if (errData.code === "PASSPHRASE_REQUIRED") {
+          setAccess((prev) => ({ ...prev, unlocked: false }));
+          openAccessModal(errData.error);
+          return null;
+        }
+        if (errData.code === "OPENAI_KEY_MISSING") {
+          setAccess((prev) => ({ ...prev, configured: false }));
+          openAccessModal(errData.error);
+          return null;
+        }
+        setErrorMessage(errData.error || `Request failed (HTTP ${response.status}).`);
+        return null;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalResult: T | null = null;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop() ?? "";
+
+        for (const frame of frames) {
+          const line = frame
+            .split("\n")
+            .find((l) => l.startsWith("data: "));
+          if (!line) continue;
+          const event = JSON.parse(line.slice(6)) as
+            | { type: "progress"; progress: StreamProgressEvent }
+            | { type: "done"; result: T }
+            | { type: "error"; error: string; code?: string };
+
+          if (event.type === "progress") {
+            expectedMs = event.progress.expectedMs || expectedMs;
+            serverFloorPct = Math.max(serverFloorPct, event.progress.percent);
+            currentLabel = event.progress.label;
+            setProgress({
+              active: true,
+              percent: serverFloorPct,
+              label: currentLabel,
+              elapsedMs: Date.now() - startedAt,
+              done: false,
+            });
+          } else if (event.type === "error") {
+            if (event.code === "OPENAI_KEY_MISSING") {
+              setAccess((prev) => ({ ...prev, configured: false }));
+              openAccessModal(event.error);
+            } else {
+              setErrorMessage(event.error);
+            }
+            return null;
+          } else if (event.type === "done") {
+            finalResult = event.result;
+          }
+        }
+      }
+
+      if (finalResult) {
+        setProgress({
+          active: false,
+          percent: 100,
+          label: "Complete",
+          elapsedMs: Date.now() - startedAt,
+          done: true,
+        });
+        window.setTimeout(() => {
+          setProgress((prev) => (prev.done ? { ...prev, done: false, percent: 0 } : prev));
+        }, 900);
+      }
+      return finalResult;
+    } catch {
+      setErrorMessage(`Network error calling ${endpoint}.`);
+      return null;
+    } finally {
+      window.clearInterval(ticker);
+      setProgress((prev) => (prev.active ? { ...prev, active: false } : prev));
+    }
+  };
+
   const handleAnalyze = async () => {
     setErrorMessage(null);
     if (!access.unlocked) {
@@ -217,40 +472,37 @@ export function ClearprintWorkbench({
 
     setAnalyzing(true);
     try {
-      const response = await fetch("/api/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const result = await runStreamedRequest<AnalysisResult>(
+        "/api/analyze",
+        {
           text: draft,
           regionId: region.id,
           targetReachPercent: targetReach,
           routerPreference: routerPref,
-        }),
-      });
-      const payload = await response.json();
-      if (!response.ok) {
-        if (payload.code === "PASSPHRASE_REQUIRED") {
-          setAccess((prev) => ({ ...prev, unlocked: false }));
-          openAccessModal(payload.error);
-          return;
-        }
-        if (payload.code === "OPENAI_KEY_MISSING") {
-          setAccess((prev) => ({ ...prev, configured: false }));
-          openAccessModal(payload.error);
-          return;
-        }
-        setErrorMessage(payload.error || `Request failed (HTTP ${response.status}).`);
-        return;
-      }
+        },
+        predictedRoute,
+        `Evaluating with ${predictedRoute.model}`
+      );
+      if (!result) return;
 
-      const result = payload as AnalysisResult;
       setAnalysis(result);
       setCategoryFilter("all");
       setSelectedAnnotationId(result.annotations[0]?.id ?? null);
       setActiveTab("annotated");
+      pushHistory({
+        kind: "analyze",
+        region,
+        targetReach,
+        draft,
+        snippet: makeSnippet(draft),
+        draftGrade: result.metrics.fleschKincaidGrade,
+        targetGrade: result.targetGrade,
+        estimatedReach: result.estimatedReach,
+        model: result.routing.model,
+        analysis: result,
+        rewrite,
+      });
       setAnnouncement(`${result.annotations.length} highlights found.`);
-    } catch {
-      setErrorMessage("Network error calling /api/analyze.");
     } finally {
       setAnalyzing(false);
     }
@@ -267,43 +519,52 @@ export function ClearprintWorkbench({
       return;
     }
 
+    const rewriteRoute =
+      routerPref !== "auto"
+        ? { tier: routerPref, model: access.models[routerPref] }
+        : predictAutoModel(
+            access.models,
+            "rewrite",
+            metrics.wordCount,
+            Math.max(0, gradeGap)
+          );
+
     setRewriting(true);
     try {
-      const response = await fetch("/api/rewrite", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const result = await runStreamedRequest<RewriteResult>(
+        "/api/rewrite",
+        {
           text: draft,
           regionId: region.id,
           targetReachPercent: targetReach,
           mode: rewriteMode,
           routerPreference: routerPref,
-        }),
-      });
-      const payload = await response.json();
-      if (!response.ok) {
-        if (payload.code === "PASSPHRASE_REQUIRED") {
-          setAccess((prev) => ({ ...prev, unlocked: false }));
-          openAccessModal(payload.error);
-          return;
-        }
-        if (payload.code === "OPENAI_KEY_MISSING") {
-          setAccess((prev) => ({ ...prev, configured: false }));
-          openAccessModal(payload.error);
-          return;
-        }
-        setErrorMessage(payload.error || `Rewrite failed (HTTP ${response.status}).`);
-        return;
-      }
+        },
+        rewriteRoute,
+        `Rewriting with ${rewriteRoute.model}`
+      );
+      if (!result) return;
 
-      const result = payload as RewriteResult;
       setRewrite(result);
+      setRewriteDraft(result.rewrittenText);
+      setRewriteView("clean");
       setActiveTab("diff");
+      pushHistory({
+        kind: "rewrite",
+        region,
+        targetReach,
+        draft,
+        snippet: makeSnippet(draft),
+        draftGrade: result.beforeMetrics.fleschKincaidGrade,
+        targetGrade: result.targetGrade,
+        estimatedReach: result.afterReach,
+        model: result.routing.model,
+        analysis,
+        rewrite: result,
+      });
       setAnnouncement(
         `Rewrite ready: Grade ${result.afterMetrics.fleschKincaidGrade}.`
       );
-    } catch {
-      setErrorMessage("Network error calling /api/rewrite.");
     } finally {
       setRewriting(false);
     }
@@ -342,14 +603,15 @@ export function ClearprintWorkbench({
       setAnalysis({ ...analysis, annotations: remaining });
       setSelectedAnnotationId(remaining[0]?.id ?? null);
     }
-    setAnnouncement(`Applied suggestion for ${annotation.issueTitle}.`);
+    setAnnouncement(`Applied ${annotation.issueTitle}.`);
   };
 
   const handleAcceptRewrite = () => {
     if (!rewrite) return;
-    setDraft(rewrite.rewrittenText);
+    setDraft(rewriteDraft || rewrite.rewrittenText);
     setAnalysis(null);
     setRewrite(null);
+    setRewriteDraft("");
     setSelectedAnnotationId(null);
     setActiveTab("edit");
     setAnnouncement("Rewrite applied to draft.");
@@ -358,7 +620,7 @@ export function ClearprintWorkbench({
   const handleCopyRewrite = async () => {
     if (!rewrite) return;
     try {
-      await navigator.clipboard.writeText(rewrite.rewrittenText);
+      await navigator.clipboard.writeText(rewriteDraft || rewrite.rewrittenText);
       setCopiedRewrite(true);
       setTimeout(() => setCopiedRewrite(false), 1600);
     } catch {
@@ -441,6 +703,95 @@ export function ClearprintWorkbench({
         </div>
 
         <div className="masthead-actions">
+          <div ref={historyWrapRef} className="history-wrap">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Analysis history (${history.length} saved)`}
+              aria-expanded={historyOpen}
+              aria-haspopup="dialog"
+              onClick={() => setHistoryOpen((prev) => !prev)}
+            >
+              <ClockIcon size={18} />
+              {history.length > 0 && (
+                <span className="corner-count tabular" aria-hidden="true">
+                  {history.length > 9 ? "9+" : history.length}
+                </span>
+              )}
+            </button>
+
+            {historyOpen && (
+              <div
+                className="history-overlay"
+                role="dialog"
+                aria-label="Saved analyses"
+              >
+                <div className="history-overlay__head">
+                  <span className="history-overlay__title">History</span>
+                  <div className="action-group">
+                    {history.length > 0 && (
+                      <button
+                        type="button"
+                        className="map-quick-link"
+                        onClick={clearAllHistory}
+                      >
+                        Clear all
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn--sm"
+                      aria-label="Close history"
+                      onClick={() => setHistoryOpen(false)}
+                    >
+                      <CloseIcon size={14} />
+                    </button>
+                  </div>
+                </div>
+
+                {history.length === 0 ? (
+                  <p className="history-empty">No saved runs yet.</p>
+                ) : (
+                  <ul className="history-list">
+                    {history.map((entry) => (
+                      <li key={entry.id} className="history-item">
+                        <button
+                          type="button"
+                          className="history-item__btn"
+                          onClick={() => restoreHistoryEntry(entry)}
+                        >
+                          <div className="history-item__top tabular">
+                            <strong>{entry.region.shortName}</strong>
+                            <span>
+                              G{entry.draftGrade.toFixed(1)} ·{" "}
+                              {entry.estimatedReach}% ·{" "}
+                              {formatRelativeTime(entry.createdAt)}
+                            </span>
+                          </div>
+                          <span className="history-item__snippet">
+                            {entry.snippet}
+                          </span>
+                          <span className="history-item__meta tabular">
+                            {entry.kind === "rewrite" ? "Rewrite" : "Analyze"} ·{" "}
+                            {entry.model}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn--sm history-item__del"
+                          aria-label="Delete history entry"
+                          onClick={() => deleteHistoryItem(entry.id)}
+                        >
+                          <TrashIcon size={14} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             className="icon-btn icon-btn--status"
@@ -469,7 +820,7 @@ export function ClearprintWorkbench({
         <span>Mobile preview · desktop opens side-by-side copy desk</span>
       </div>
 
-      <main>
+      <main className="main-shell">
         <section className="calibration-bar" aria-label="Audience target">
           <RegionMapPicker
             region={region}
@@ -489,7 +840,7 @@ export function ClearprintWorkbench({
         </section>
 
         <div className="workbench-grid">
-          {/* Left Column: Clean 3-Metric Strip + Manuscript + Controls */}
+          {/* Left Column: Metrics + Scrollable Manuscript + Fixed Progress Bar + Actions */}
           <section className="manuscript-column" aria-label="Draft workspace">
             <div className="metrics-strip tabular">
               <div
@@ -551,7 +902,7 @@ export function ClearprintWorkbench({
                     aria-selected={activeTab === "diff"}
                     onClick={() => setActiveTab("diff")}
                   >
-                    Diff
+                    Rewrite
                   </button>
                 </div>
 
@@ -561,7 +912,8 @@ export function ClearprintWorkbench({
                   <strong>Highlights:</strong> click flagged spans to inspect and
                   apply inline fixes.
                   <br />
-                  <strong>Diff:</strong> compare a full rewrite word by word.
+                  <strong>Rewrite:</strong> read, tweak, or compare the AI
+                  rewrite side by side.
                 </InfoTip>
               </div>
 
@@ -604,102 +956,210 @@ export function ClearprintWorkbench({
             </div>
 
             <div className="manuscript-surface">
-              {/* Zero-layout-shift reserved progress bar */}
+              <div className="manuscript-scroll">
+                {activeTab === "edit" && (
+                  <>
+                    <label htmlFor={draftId} className="visually-hidden">
+                      Draft text
+                    </label>
+                    <textarea
+                      id={draftId}
+                      className="manuscript-textarea"
+                      value={draft}
+                      onChange={(event) => {
+                        setDraft(event.target.value);
+                        if (analysis) setAnalysis(null);
+                        if (rewrite) setRewrite(null);
+                      }}
+                      placeholder="Paste text to evaluate..."
+                    />
+                  </>
+                )}
+
+                {activeTab === "annotated" && renderAnnotatedDraft()}
+
+                {activeTab === "diff" && (
+                  <div className="rewrite-pane">
+                    {!rewrite ? (
+                      <div className="manuscript-empty">
+                        Run <strong>Rewrite</strong> to generate a calibrated
+                        version.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="diff-summary tabular">
+                          <div className="rewrite-stats">
+                            <span>
+                              G{rewrite.beforeMetrics.fleschKincaidGrade.toFixed(1)}{" "}
+                              →{" "}
+                              <strong>
+                                G{rewrite.afterMetrics.fleschKincaidGrade.toFixed(1)}
+                              </strong>
+                            </span>
+                            <span>
+                              {rewrite.beforeReach}% →{" "}
+                              <strong>{rewrite.afterReach}%</strong> reach
+                            </span>
+                          </div>
+
+                          <div
+                            className="rewrite-mode-tabs"
+                            role="group"
+                            aria-label="Rewrite view"
+                          >
+                            {(
+                              [
+                                ["clean", "Clean"],
+                                ["compare", "Compare"],
+                                ["redline", "Redline"],
+                              ] as const
+                            ).map(([mode, label]) => (
+                              <button
+                                key={mode}
+                                type="button"
+                                className={`rewrite-mode-btn ${
+                                  rewriteView === mode
+                                    ? "rewrite-mode-btn--active"
+                                    : ""
+                                }`}
+                                onClick={() => setRewriteView(mode)}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div
+                            className="action-group"
+                            style={{ marginInlineStart: "auto" }}
+                          >
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-compact"
+                              onClick={handleAcceptRewrite}
+                            >
+                              <CheckIcon size={15} />
+                              Apply
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn--sm"
+                              aria-label="Copy rewritten text"
+                              onClick={handleCopyRewrite}
+                            >
+                              {copiedRewrite ? (
+                                <CheckIcon size={15} />
+                              ) : (
+                                <CopyIcon size={15} />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {rewriteView === "clean" && (
+                          <textarea
+                            className="manuscript-textarea"
+                            aria-label="Rewritten draft"
+                            value={rewriteDraft}
+                            onChange={(e) => setRewriteDraft(e.target.value)}
+                          />
+                        )}
+
+                        {rewriteView === "compare" && (
+                          <div className="compare-split">
+                            <div className="compare-col compare-col--orig">
+                              <span className="compare-col__label tabular">
+                                Original · G
+                                {rewrite.beforeMetrics.fleschKincaidGrade.toFixed(1)}
+                              </span>
+                              <div className="compare-col__text">{draft}</div>
+                            </div>
+                            <div className="compare-col">
+                              <span className="compare-col__label compare-col__label--new tabular">
+                                Rewrite · G
+                                {rewrite.afterMetrics.fleschKincaidGrade.toFixed(1)}
+                              </span>
+                              <div className="compare-col__text">
+                                {rewriteDraft}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {rewriteView === "redline" && (
+                          <div className="diff-box" aria-label="Rewrite redline">
+                            {diffTokens.map((token, idx) => {
+                              if (token.type === "del") {
+                                return (
+                                  <del key={idx} className="diff-del">
+                                    {token.value}
+                                  </del>
+                                );
+                              }
+                              if (token.type === "add") {
+                                return (
+                                  <ins key={idx} className="diff-add">
+                                    {token.value}
+                                  </ins>
+                                );
+                              }
+                              return <span key={idx}>{token.value}</span>;
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Reserved 36px zero-layout-shift Determinate Progress & Status Bar */}
               <div
-                className={`surface-progress ${busy ? "surface-progress--active" : ""}`}
-                role={busy ? "progressbar" : undefined}
-                aria-label={busy ? "Running OpenAI request" : undefined}
-              />
-
-              {activeTab === "edit" && (
-                <div>
-                  <label htmlFor={draftId} className="visually-hidden">
-                    Draft text
-                  </label>
-                  <textarea
-                    id={draftId}
-                    className="manuscript-textarea"
-                    value={draft}
-                    onChange={(event) => {
-                      setDraft(event.target.value);
-                      if (analysis) setAnalysis(null);
-                      if (rewrite) setRewrite(null);
-                    }}
-                    placeholder="Paste text to evaluate..."
-                    rows={11}
-                  />
-                </div>
-              )}
-
-              {activeTab === "annotated" && renderAnnotatedDraft()}
-
-              {activeTab === "diff" && (
-                <div>
-                  {!rewrite ? (
-                    <div className="manuscript-empty">
-                      Run <strong>Rewrite</strong> to compare before and after.
-                    </div>
+                className={`desk-status-bar tabular ${
+                  progress.active || progress.done ? "desk-status-bar--running" : ""
+                }`}
+                role={progress.active ? "progressbar" : undefined}
+                aria-valuenow={progress.active ? progress.percent : undefined}
+                aria-valuemin={progress.active ? 0 : undefined}
+                aria-valuemax={progress.active ? 100 : undefined}
+                aria-label={progress.active ? progress.label : undefined}
+              >
+                <div
+                  className="desk-status-bar__fill"
+                  style={{
+                    width:
+                      progress.active || progress.done
+                        ? `${progress.percent}%`
+                        : "0%",
+                  }}
+                  aria-hidden="true"
+                />
+                <div className="desk-status-bar__content">
+                  {progress.active || progress.done ? (
+                    <>
+                      <span className="desk-status-bar__stage">
+                        {progress.label}
+                      </span>
+                      <span className="desk-status-bar__nums">
+                        {progress.percent}% ·{" "}
+                        {(progress.elapsedMs / 1000).toFixed(1)}s
+                      </span>
+                    </>
                   ) : (
                     <>
-                      <div className="diff-summary tabular">
-                        <span>
-                          G{rewrite.beforeMetrics.fleschKincaidGrade.toFixed(1)}{" "}
-                          →{" "}
-                          <strong>
-                            G{rewrite.afterMetrics.fleschKincaidGrade.toFixed(1)}
-                          </strong>
-                        </span>
-                        <span>
-                          {rewrite.beforeReach}% →{" "}
-                          <strong>{rewrite.afterReach}%</strong> reach
-                        </span>
-                        <div className="action-group" style={{ marginInlineStart: "auto" }}>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-compact"
-                            onClick={handleAcceptRewrite}
-                          >
-                            <CheckIcon size={15} />
-                            Apply
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            aria-label="Copy rewritten text"
-                            onClick={handleCopyRewrite}
-                          >
-                            {copiedRewrite ? (
-                              <CheckIcon size={16} />
-                            ) : (
-                              <CopyIcon size={16} />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="diff-box" aria-label="Rewrite diff">
-                        {diffTokens.map((token, idx) => {
-                          if (token.type === "del") {
-                            return (
-                              <del key={idx} className="diff-del">
-                                {token.value}
-                              </del>
-                            );
-                          }
-                          if (token.type === "add") {
-                            return (
-                              <ins key={idx} className="diff-add">
-                                {token.value}
-                              </ins>
-                            );
-                          }
-                          return <span key={idx}>{token.value}</span>;
-                        })}
-                      </div>
+                      <span>
+                        {metrics.wordCount} words · {metrics.estimatedReadSeconds}s
+                        read
+                      </span>
+                      <span>
+                        {routerPref === "auto"
+                          ? `Auto · ${predictedRoute.model}`
+                          : access.models[routerPref]}
+                      </span>
                     </>
                   )}
                 </div>
-              )}
+              </div>
             </div>
 
             <div className="action-strip">
@@ -778,124 +1238,160 @@ export function ClearprintWorkbench({
             </div>
           </section>
 
-          {/* Right Column: Editorial Feedback Inspector */}
+          {/* Right Column: Concise, Viewport-Fitted, Independently Scrollable Feedback */}
           <aside className="inspector-column" aria-label="Feedback">
             <div className="inspector-head">
               <h2 className="inspector-title">Feedback</h2>
               {(analysis || rewrite) && (
                 <span className="inspector-meta tabular">
                   {(analysis ?? rewrite)?.routing.model} ·{" "}
-                  {(analysis ?? rewrite)?.routing.latencyMs}ms
+                  {(((analysis ?? rewrite)?.routing.latencyMs ?? 0) / 1000).toFixed(1)}s
                 </span>
               )}
             </div>
 
-            {!analysis && !rewrite && (
+            {!analysis && !rewrite ? (
               <p className="inspector-quiet">
-                Run <strong>Analyze</strong> for span highlights or{" "}
+                Run <strong>Analyze</strong> for surgical highlights or{" "}
                 <strong>Rewrite</strong> for a calibrated draft.
               </p>
-            )}
-
-            {analysis && (
+            ) : (
               <>
-                <p className="editorial-summary">{analysis.summary}</p>
+                {analysis && (
+                  <div className="inspector-verdict">
+                    <p className="verdict-line">{analysis.summary}</p>
+                    <p className="verdict-reader">
+                      <span className="verdict-reader__tag tabular">
+                        {100 - targetReach}th pct:
+                      </span>{" "}
+                      {analysis.readerReaction}
+                    </p>
 
-                <div className="reader-quote-box">
-                  <span className="reader-quote-label tabular">
-                    {100 - targetReach}th pct · {region.shortName}
-                  </span>
-                  {analysis.readerReaction}
-                </div>
-
-                <div className="filter-row" role="group" aria-label="Filter issues">
-                  <button
-                    type="button"
-                    className={`filter-btn tabular ${
-                      categoryFilter === "all" ? "filter-btn--active" : ""
-                    }`}
-                    onClick={() => setCategoryFilter("all")}
-                  >
-                    All ({analysis.annotations.length})
-                  </button>
-                  {(Object.keys(CATEGORY_META) as IssueCategory[]).map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      className={`filter-btn tabular ${
-                        categoryFilter === cat ? "filter-btn--active" : ""
-                      }`}
-                      onClick={() => setCategoryFilter(cat)}
-                    >
-                      {CATEGORY_META[cat]} ({categoryCounts[cat]})
-                    </button>
-                  ))}
-                </div>
-
-                <ul className="annotation-list">
-                  {activeAnnotations.map((item) => {
-                    const isSelected = item.id === selectedAnnotationId;
-                    return (
-                      <li
-                        key={item.id}
-                        ref={(el) => {
-                          cardRefs.current[item.id] = el;
-                        }}
-                        className={`annotation-card annotation-card--${item.category} ${
-                          isSelected ? "annotation-card--active" : ""
+                    <div className="filter-row" role="group" aria-label="Filter issues">
+                      <button
+                        type="button"
+                        className={`filter-btn tabular ${
+                          categoryFilter === "all" ? "filter-btn--active" : ""
                         }`}
+                        onClick={() => setCategoryFilter("all")}
                       >
-                        <div className="annotation-card__header">
+                        All ({analysis.annotations.length})
+                      </button>
+                      {(Object.keys(CATEGORY_META) as IssueCategory[]).map((cat) =>
+                        categoryCounts[cat] > 0 ? (
                           <button
+                            key={cat}
                             type="button"
-                            className="annotation-card__select"
-                            onClick={() => handleSelectHighlight(item.id, "card")}
+                            className={`filter-btn tabular ${
+                              categoryFilter === cat ? "filter-btn--active" : ""
+                            }`}
+                            onClick={() => setCategoryFilter(cat)}
                           >
-                            {item.issueTitle}
+                            {CATEGORY_META[cat]} ({categoryCounts[cat]})
                           </button>
-                          <span className="annotation-meta">
-                            {CATEGORY_META[item.category]}
-                          </span>
-                        </div>
+                        ) : null
+                      )}
+                    </div>
+                  </div>
+                )}
 
-                        <p className="annotation-quote">&ldquo;{item.quote}&rdquo;</p>
-                        <p className="annotation-body">{item.explanation}</p>
-
-                        <div className="annotation-suggestion">
-                          <p className="annotation-suggestion__text">
-                            {item.suggestion}
-                          </p>
-                          <button
-                            type="button"
-                            className="btn btn-compact btn-primary"
-                            onClick={() => handleApplySuggestion(item)}
+                <div className="inspector-scroll">
+                  {analysis && (
+                    <ul className="annotation-list">
+                      {activeAnnotations.map((item) => {
+                        const isSelected = item.id === selectedAnnotationId;
+                        return (
+                          <li
+                            key={item.id}
+                            ref={(el) => {
+                              cardRefs.current[item.id] = el;
+                            }}
+                            className={`annotation-card annotation-card--${item.category} ${
+                              isSelected ? "annotation-card--active" : ""
+                            }`}
                           >
-                            Apply
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                            <div className="annotation-card__top">
+                              <button
+                                type="button"
+                                className="annotation-card__select"
+                                aria-expanded={isSelected}
+                                onClick={() =>
+                                  handleSelectHighlight(item.id, "card")
+                                }
+                              >
+                                <span className="annotation-card__title">
+                                  {item.issueTitle}
+                                </span>
+                                <span className="annotation-meta">
+                                  {CATEGORY_META[item.category]}
+                                </span>
+                              </button>
+                            </div>
+
+                            {isSelected ? (
+                              <div className="annotation-detail">
+                                <p className="annotation-body">
+                                  {item.explanation}
+                                </p>
+                                <div className="annotation-swap">
+                                  <span className="annotation-swap__from">
+                                    {item.quote}
+                                  </span>
+                                  <span className="annotation-swap__to">
+                                    → {item.suggestion}
+                                  </span>
+                                </div>
+                                <div className="annotation-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-compact btn-primary"
+                                    onClick={() => handleApplySuggestion(item)}
+                                  >
+                                    Apply
+                                  </button>
+                                  <span className="annotation-meta">
+                                    {item.impactNote}
+                                  </span>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="annotation-compact-row">
+                                <span className="annotation-compact-swap">
+                                  {item.suggestion}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="btn btn-compact"
+                                  onClick={() => handleApplySuggestion(item)}
+                                >
+                                  Apply
+                                </button>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+
+                  {rewrite && (
+                    <div className="rewrite-notes">
+                      <h3 className="rewrite-notes__title">Rewrite Notes</h3>
+                      <p className="verdict-line">{rewrite.toneAlignment}</p>
+                      <ul className="rewrite-notes__list">
+                        {rewrite.editorialNotes.map((note, idx) => (
+                          <li key={idx}>{note}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
               </>
-            )}
-
-            {rewrite && (
-              <div className="rewrite-notes">
-                <h3 className="rewrite-notes__title">Changes</h3>
-                <p className="editorial-summary">{rewrite.toneAlignment}</p>
-                <ul className="rewrite-notes__list">
-                  {rewrite.editorialNotes.map((note, idx) => (
-                    <li key={idx}>{note}</li>
-                  ))}
-                </ul>
-              </div>
             )}
           </aside>
         </div>
       </main>
 
-      {/* Fixed-position overlay toast: zero layout shift */}
       {errorMessage && (
         <div className="toast-alert" role="alert">
           <p className="toast-alert__copy">{errorMessage}</p>

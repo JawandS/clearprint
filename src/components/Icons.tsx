@@ -154,3 +154,12 @@ export function MonitorIcon({ size = 16, ...props }: IconProps) {
     </svg>
   );
 }
+
+export function ClockIcon({ size = 18, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3.5 2" />
+    </svg>
+  );
+}

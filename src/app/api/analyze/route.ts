@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { isRequestUnlocked } from "@/lib/auth";
+import { resolveRegionById } from "@/lib/geo-server";
 import {
   analyzeCopyWithOpenAI,
   OpenAIConfigError,
   OpenAIUpstreamError,
 } from "@/lib/openai-router";
-import { resolveRegionById } from "@/lib/geo-server";
 
 export const dynamic = "force-dynamic";
 
@@ -59,6 +59,67 @@ export async function POST(request: Request) {
       { error: `Unknown region: ${parsed.data.regionId}`, code: "UNKNOWN_REGION" },
       { status: 400 }
     );
+  }
+
+  const wantsStream =
+    request.headers.get("accept")?.includes("text/event-stream") ?? false;
+
+  if (wantsStream) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        const send = (payload: unknown) => {
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)
+          );
+        };
+        try {
+          const result = await analyzeCopyWithOpenAI({
+            text: parsed.data.text,
+            region,
+            targetReachPercent: parsed.data.targetReachPercent,
+            routerPreference: parsed.data.routerPreference,
+            onProgress: (progress) => send({ type: "progress", progress }),
+          });
+          send({ type: "done", result });
+        } catch (err) {
+          if (err instanceof OpenAIConfigError) {
+            send({
+              type: "error",
+              error: err.message,
+              code: err.code,
+              status: err.status,
+            });
+          } else if (err instanceof OpenAIUpstreamError) {
+            send({
+              type: "error",
+              error: err.message,
+              code: err.code,
+              status: err.status,
+            });
+          } else {
+            send({
+              type: "error",
+              error: "Unexpected server failure during analysis.",
+              code: "INTERNAL_ERROR",
+              status: 500,
+            });
+          }
+        } finally {
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      },
+    });
   }
 
   try {
