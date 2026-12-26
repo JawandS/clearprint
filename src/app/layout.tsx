@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Readline | Regional Reading-Level Editorial Desk",
+  title: "Clearprint",
   description:
-    "Calibrate political, civic, and marketing copy to the actual reading-level distribution of any municipality, state, or country.",
+    "Calibrate writing to local adult reading-level distributions.",
 };
 
 export const viewport: Viewport = {

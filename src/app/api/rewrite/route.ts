@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { isRequestUnlocked } from "@/lib/auth";
 import {
-  getOpenAIConfigStatus,
   OpenAIConfigError,
   OpenAIUpstreamError,
   rewriteCopyWithOpenAI,
@@ -25,6 +25,16 @@ const RewriteRequestSchema = z.object({
 });
 
 export async function POST(request: Request) {
+  if (!(await isRequestUnlocked())) {
+    return NextResponse.json(
+      {
+        error: "Unlock with your passphrase to generate OpenAI rewrites.",
+        code: "PASSPHRASE_REQUIRED",
+      },
+      { status: 401 }
+    );
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -66,11 +76,7 @@ export async function POST(request: Request) {
   } catch (err) {
     if (err instanceof OpenAIConfigError) {
       return NextResponse.json(
-        {
-          error: err.message,
-          code: err.code,
-          variablesUrl: getOpenAIConfigStatus().variablesUrl,
-        },
+        { error: err.message, code: err.code },
         { status: err.status }
       );
     }

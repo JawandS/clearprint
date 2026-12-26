@@ -1,9 +1,11 @@
-import { ReadlineWorkbench } from "@/components/ReadlineWorkbench";
+import { ClearprintWorkbench } from "@/components/ClearprintWorkbench";
+import { isRequestUnlocked } from "@/lib/auth";
 import { getOpenAIConfigStatus } from "@/lib/openai-router";
 
 export const dynamic = "force-dynamic";
 
-export default function HomePage() {
-  const initialStatus = getOpenAIConfigStatus();
-  return <ReadlineWorkbench initialStatus={initialStatus} />;
+export default async function HomePage() {
+  const unlocked = await isRequestUnlocked();
+  const initialStatus = getOpenAIConfigStatus(unlocked);
+  return <ClearprintWorkbench initialStatus={initialStatus} />;
 }

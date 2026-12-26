@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { MoonIcon, SunIcon } from "./Icons";
 
 type ResolvedScheme = "light" | "dark";
 
@@ -49,15 +50,12 @@ export function ThemeToggle() {
 
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const handleMediaChange = () => {
-      const stored = getStoredScheme();
-      if (!stored) {
+      if (!getStoredScheme()) {
         setResolved(media.matches ? "dark" : "light");
       }
     };
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === "color-scheme") {
-        sync();
-      }
+      if (event.key === "color-scheme") sync();
     };
 
     media.addEventListener("change", handleMediaChange);
@@ -88,23 +86,19 @@ export function ThemeToggle() {
   };
 
   const label = !mounted
-    ? "Switch theme"
+    ? "Switch color theme"
     : resolved === "dark"
-      ? "Light mode"
-      : "Dark mode";
+      ? "Switch to light mode"
+      : "Switch to dark mode";
 
   return (
     <button
       type="button"
-      className="btn btn-compact"
+      className="icon-btn"
       onClick={handleToggle}
-      aria-label={
-        mounted
-          ? `Switch to ${resolved === "dark" ? "light" : "dark"} theme`
-          : "Switch color theme"
-      }
+      aria-label={label}
     >
-      {label}
+      {mounted && resolved === "dark" ? <SunIcon size={18} /> : <MoonIcon size={18} />}
     </button>
   );
 }

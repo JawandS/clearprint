@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
-import { getOpenAIConfigStatus } from "@/lib/openai-router";
+import { getActiveOpenAIKey } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const status = getOpenAIConfigStatus();
+  const active = getActiveOpenAIKey();
   return NextResponse.json(
     {
       ok: true,
-      openaiConfigured: status.configured,
+      openaiConfigured: Boolean(active.key),
       timestamp: new Date().toISOString(),
     },
     { status: 200 }

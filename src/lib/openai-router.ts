@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import { z } from "zod";
+import { getActiveOpenAIKey, maskApiKey } from "./auth";
 import {
   analyzeReadability,
   type EditorialAnnotation,
@@ -52,33 +53,29 @@ export function getRouterModels(): RouterConfig {
   };
 }
 
-export function getOpenAIConfigStatus() {
-  const configured = Boolean(process.env.OPENAI_API_KEY?.trim());
-  const variablesUrl =
-    process.env.RAILWAY_VARIABLES_URL?.trim() ||
-    (process.env.RAILWAY_PROJECT_ID && process.env.RAILWAY_SERVICE_ID
-      ? `https://railway.com/project/${process.env.RAILWAY_PROJECT_ID}/service/${process.env.RAILWAY_SERVICE_ID}/variables`
-      : null);
-
+export function getOpenAIConfigStatus(unlocked: boolean) {
+  const active = getActiveOpenAIKey();
   return {
-    configured,
+    unlocked,
+    configured: Boolean(active.key),
+    keySource: active.source,
+    keyPreview: unlocked ? maskApiKey(active.key) : null,
     models: getRouterModels(),
-    variablesUrl,
   };
 }
 
 /**
- * Strictly requires OPENAI_API_KEY on the server.
+ * Strictly requires an active OpenAI API key (saved via unlocked UI or server env).
  * Global rule: fail fast and early with zero fallback.
  */
 function createOpenAIClient(): OpenAI {
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
-  if (!apiKey) {
+  const { key } = getActiveOpenAIKey();
+  if (!key) {
     throw new OpenAIConfigError(
-      "OPENAI_API_KEY is missing on the server. Add OPENAI_API_KEY in Railway Service Variables and redeploy."
+      "OpenAI API key is not set. Click the key icon to save your OpenAI key."
     );
   }
-  return new OpenAI({ apiKey });
+  return new OpenAI({ apiKey: key });
 }
 
 export interface RoutingDecision {
