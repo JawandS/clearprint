@@ -21,8 +21,10 @@ export interface LinkedInSelection {
   line: number;
 }
 
-export interface LinkedInProposedEdit {
-  scope: "none" | "selection" | "full_post" | "first_comment";
+export interface LinkedInSpecificEdit {
+  id: string;
+  scope: "selection" | "quote" | "first_comment" | "full_post";
+  title: string;
   originalQuote: string;
   replacement: string;
   label: string;
@@ -30,43 +32,57 @@ export interface LinkedInProposedEdit {
 
 export interface LinkedInChatResult {
   reply: string;
-  proposedEdit: LinkedInProposedEdit | null;
+  edits: LinkedInSpecificEdit[];
   model: string;
   latencyMs: number;
   promptTokens: number | null;
   completionTokens: number | null;
 }
 
-const ProposedEditSchema = z.object({
-  scope: z.enum(["none", "selection", "full_post", "first_comment"]),
+const SpecificEditSchema = z.object({
+  id: z.string().min(1),
+  scope: z.enum(["selection", "quote", "first_comment", "full_post"]),
+  title: z.string().min(1),
   originalQuote: z.string(),
-  replacement: z.string(),
-  label: z.string(),
+  replacement: z.string().min(1),
+  label: z.string().min(1),
 });
 
 const LinkedInChatResponseSchema = z.object({
   reply: z.string().min(1),
-  proposedEdit: ProposedEditSchema,
+  edits: z.array(SpecificEditSchema).max(5),
 });
 
 const LINKEDIN_CHAT_JSON_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["reply", "proposedEdit"],
+  required: ["reply", "edits"],
   properties: {
     reply: { type: "string" },
-    proposedEdit: {
-      type: "object",
-      additionalProperties: false,
-      required: ["scope", "originalQuote", "replacement", "label"],
-      properties: {
-        scope: {
-          type: "string",
-          enum: ["none", "selection", "full_post", "first_comment"],
+    edits: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "id",
+          "scope",
+          "title",
+          "originalQuote",
+          "replacement",
+          "label",
+        ],
+        properties: {
+          id: { type: "string" },
+          scope: {
+            type: "string",
+            enum: ["selection", "quote", "first_comment", "full_post"],
+          },
+          title: { type: "string" },
+          originalQuote: { type: "string" },
+          replacement: { type: "string" },
+          label: { type: "string" },
         },
-        originalQuote: { type: "string" },
-        replacement: { type: "string" },
-        label: { type: "string" },
       },
     },
   },
@@ -88,25 +104,23 @@ const LINKEDIN_PLAYBOOK_SYSTEM_PROMPT = [
   "- Grounded, understated, first-person software engineer reflection. Direct and matter-of-fact: never hype, corporate-speak, or Hallmark drama (no 'a dream come true').",
   "- Prefer active ownership ('A year ago, I couldn't have pulled that off') and vary sentence openings so consecutive sentences don't stack 'I...' starts.",
   "- Use concrete, familiar engineering examples (caching, indexing, padding, responsive layout) instead of niche analogies.",
-  "- Ground posts in one real lived detail. If missing from a rough draft, leave a clear [placeholder] and ask Jawand for the real moment rather than fabricating one.",
+  "- Ground posts in one real lived detail. If missing, leave a [placeholder] and ask for the real moment instead of fabricating one.",
   "- Natural contractions, colons or parentheticals for asides, occasional exclamation point for genuine emphasis.",
   "- HARD BANS: zero em dashes (—), zero emojis, zero hashtags, zero symmetrical antithesis ('AI isn't just changing X. It's changing Y.', 'X didn't disappear: it moved...'), zero trend cliches ('even in the age of AI', 'game-changer', 'democratize', 'excited to share'), zero 'the gap' / 'that gap' crutches, zero generic engagement-bait closers ('Curious if anyone else...').",
   "",
   "POSITIONING, STRUCTURE & MEDIA:",
   "- Make personal builds clearly personal ('as a side project') without sounding like a legal disclaimer.",
-  "- Never mention internal/unreleased codenames unless asked. Briefly qualify model/tool names for out-of-network readers (e.g. 'OpenAI's Astra').",
-  "- Structure: crisp 1-sentence hook under ~15 words landing before LinkedIn's '...more' cutoff, cohesive 2-3 sentence paragraphs (no choppy 1-line broetry), personal 1-2 sentence takeaway closer. Target ~180-250 words unless a technical workflow earns more.",
+  "- Never mention internal/unreleased codenames unless asked. Qualify model/tool names for out-of-network readers (e.g. 'OpenAI's Astra').",
+  "- Structure: crisp 1-sentence hook under ~15 words landing before LinkedIn's '...more' cutoff, cohesive 2-3 sentence paragraphs (no choppy 1-line broetry), personal 1-2 sentence takeaway closer. Target ~180-250 words.",
   "- Keep external links out of the main post body; draft a casual first comment ('By the way, if you're curious...') when links are involved.",
-  "- When an image/screenshot is attached, inspect it carefully: verify one obvious focal point tied to the post, flag any stray editor selection handles, cropped edges, or visual clutter, and ensure the post references what the viewer actually sees.",
+  "- When an image/screenshot is attached, inspect it briefly: focal point, stray UI handles/cropping, and alignment with the post.",
   "",
-  "INTERACTION & OUTPUT FORMAT:",
-  "- Keep `reply` concise, direct, and easy to scan (2 to 5 crisp sentences or short bullets max; never a wall of text; zero em dashes).",
-  "- When the user highlighted a specific selection, focus tightly on that line/phrase in context of the full post.",
-  "- When suggesting a concrete text edit, populate `proposedEdit` with:",
-  "  - `scope`: 'selection' (if replacing ONLY the highlighted text), 'full_post' (if revising the whole post), 'first_comment' (if drafting the link comment), or 'none' (if purely answering/asking a question).",
-  "  - `originalQuote`: exact verbatim substring from the post when `scope` is 'selection', else empty string.",
-  "  - `replacement`: clean drop-in text following every playbook rule above (zero em dashes, emojis, or hashtags).",
-  "  - `label`: short 2 to 4 word action button label (e.g. 'Replace selection', 'Update full post', 'Set 1st comment').",
+  "CONCISE RESPONSE & SURGICAL EDITS (STRICT):",
+  "- Keep `reply` ultra-concise: max 2 to 4 short bullets (under 75 words total). Use clean Markdown (`- **Hook:** ...`). Zero em dashes, zero fluff.",
+  "- ALWAYS prefer 2 to 4 specific, surgical edits in `edits` (`scope: 'quote'` or `'selection'`) over rewriting the entire post, so Jawand can apply individual lines selectively.",
+  "- For `scope: 'quote'` or `'selection'`, `originalQuote` MUST be an exact, verbatim substring copied character-for-character from the post draft.",
+  "- Only use `scope: 'full_post'` if Jawand explicitly asks for a full-post rewrite. Use `scope: 'first_comment'` for link comments.",
+  "- Every `title` must be 2 to 4 words (e.g. 'Sharper hook', 'Cut AI cliché', 'Tighter closer'). Every `label` must be 1 to 2 words ('Apply', 'Set comment').",
 ].join("\n");
 
 export async function runLinkedInAstraChat(params: {
@@ -126,7 +140,7 @@ export async function runLinkedInAstraChat(params: {
 
   const client = new OpenAI({ apiKey: key });
   const model = getLinkedInModel();
-  const expectedMs = 14000;
+  const expectedMs = 11000;
   const { post, firstComment, selection, imageDataUrl, messages, onProgress } =
     params;
 
@@ -165,7 +179,6 @@ export async function runLinkedInAstraChat(params: {
     { role: "system", content: contextLines },
   ];
 
-  // Add prior conversation turns (last 10 turns for tight context)
   const trimmedHistory = messages.slice(-10);
   const lastIndex = trimmedHistory.length - 1;
 
@@ -221,6 +234,7 @@ export async function runLinkedInAstraChat(params: {
     let promptTokens: number | null = null;
     let completionTokens: number | null = null;
     let lastReportedPct = 18;
+    let lastEdits = 0;
 
     for await (const chunk of stream) {
       if (chunk.usage) {
@@ -232,16 +246,20 @@ export async function runLinkedInAstraChat(params: {
       content += delta;
 
       if (onProgress) {
-        const hasEdit = content.includes('"proposedEdit"');
+        const editsFound = (content.match(/"replacement"\s*:/g) ?? []).length;
         const nextPct = Math.min(
           95,
-          hasEdit
-            ? Math.max(76, 52 + Math.round((content.length / 1100) * 42))
-            : 48 + Math.round((content.length / 900) * 32)
+          editsFound > 0
+            ? Math.max(70, 62 + editsFound * 8)
+            : 48 + Math.round((content.length / 750) * 28)
         );
-        const label = hasEdit ? "Preparing suggested edit" : "Drafting Astra feedback";
-        if (nextPct >= lastReportedPct + 4) {
+        const label =
+          editsFound > 0
+            ? `Drafting specific edits (${editsFound})`
+            : "Drafting Astra feedback";
+        if (nextPct >= lastReportedPct + 4 || editsFound !== lastEdits) {
           lastReportedPct = Math.max(lastReportedPct, nextPct);
+          lastEdits = editsFound;
           onProgress({
             phase: "streaming",
             label,
@@ -249,6 +267,7 @@ export async function runLinkedInAstraChat(params: {
             model,
             tier: "deep",
             expectedMs,
+            itemsFound: editsFound,
           });
         }
       }
@@ -264,7 +283,7 @@ export async function runLinkedInAstraChat(params: {
 
     onProgress?.({
       phase: "finalizing",
-      label: "Finalizing reply",
+      label: "Finalizing edits",
       percent: 98,
       model,
       tier: "deep",
@@ -274,15 +293,9 @@ export async function runLinkedInAstraChat(params: {
     const parsed = LinkedInChatResponseSchema.parse(JSON.parse(content));
     const latencyMs = Date.now() - startMs;
 
-    const proposedEdit =
-      parsed.proposedEdit.scope !== "none" &&
-      parsed.proposedEdit.replacement.trim().length > 0
-        ? parsed.proposedEdit
-        : null;
-
     return {
       reply: parsed.reply,
-      proposedEdit,
+      edits: parsed.edits,
       model,
       latencyMs,
       promptTokens,

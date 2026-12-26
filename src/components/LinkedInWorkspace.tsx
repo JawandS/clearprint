@@ -4,12 +4,13 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   LinkedInChatMessage,
   LinkedInChatResult,
-  LinkedInProposedEdit,
   LinkedInSelection,
+  LinkedInSpecificEdit,
 } from "@/lib/linkedin-astra";
 import { analyzeLinkedInPost } from "@/lib/linkedin-checks";
 import type { StreamProgressEvent } from "@/lib/openai-router";
 import type { AccessStatus } from "./AccessDialog";
+import { ChatMarkdown } from "./ChatMarkdown";
 import {
   CheckIcon,
   CloseIcon,
@@ -28,8 +29,8 @@ interface ChatTurn {
   content: string;
   selectionPreview?: string | null;
   hadImage?: boolean;
-  proposedEdit?: LinkedInProposedEdit | null;
-  applied?: boolean;
+  edits?: LinkedInSpecificEdit[];
+  appliedIds?: string[];
   model?: string;
   latencyMs?: number;
 }
@@ -342,7 +343,8 @@ export function LinkedInWorkspace({
           id: `a-${Date.now()}`,
           role: "assistant",
           content: result.reply,
-          proposedEdit: result.proposedEdit,
+          edits: result.edits,
+          appliedIds: [],
           model: result.model,
           latencyMs: result.latencyMs,
         };
@@ -377,7 +379,7 @@ export function LinkedInWorkspace({
     }
   };
 
-  const applyProposedEdit = (turnId: string, edit: LinkedInProposedEdit) => {
+  const applySpecificEdit = (turnId: string, edit: LinkedInSpecificEdit) => {
     setUndoSnapshot({ post, firstComment });
 
     if (edit.scope === "first_comment") {
@@ -386,25 +388,46 @@ export function LinkedInWorkspace({
     } else if (edit.scope === "full_post") {
       onPostChange(edit.replacement);
       setSelection(null);
-    } else if (edit.scope === "selection") {
+    } else {
       const target = edit.originalQuote || selection?.text || "";
-      if (selection && post.slice(selection.start, selection.end).trim() === target.trim()) {
+      if (
+        edit.scope === "selection" &&
+        selection &&
+        post.slice(selection.start, selection.end).trim() === target.trim()
+      ) {
         onPostChange(
-          post.slice(0, selection.start) + edit.replacement + post.slice(selection.end)
+          post.slice(0, selection.start) +
+            edit.replacement +
+            post.slice(selection.end)
         );
       } else if (target && post.includes(target)) {
         onPostChange(post.replace(target, edit.replacement));
       } else {
-        onError("Could not match original selection in draft; copy edit manually.");
-        return;
+        const lowerIdx = target
+          ? post.toLowerCase().indexOf(target.toLowerCase())
+          : -1;
+        if (lowerIdx !== -1) {
+          onPostChange(
+            post.slice(0, lowerIdx) +
+              edit.replacement +
+              post.slice(lowerIdx + target.length)
+          );
+        } else {
+          onError("Could not locate that exact line in your current draft.");
+          return;
+        }
       }
-      setSelection(null);
+      if (edit.scope === "selection") setSelection(null);
     }
 
     setTurns((prev) =>
-      prev.map((t) => (t.id === turnId ? { ...t, applied: true } : t))
+      prev.map((t) =>
+        t.id === turnId
+          ? { ...t, appliedIds: [...(t.appliedIds ?? []), edit.id] }
+          : t
+      )
     );
-    onAnnounce(`Applied ${edit.label}.`);
+    onAnnounce(`Applied ${edit.title}.`);
   };
 
   const handleUndo = () => {
@@ -769,7 +792,7 @@ export function LinkedInWorkspace({
             disabled={sending || !post.trim()}
             onClick={() =>
               void sendToAstra(
-                "Audit this post against my LinkedIn playbook: hook, voice, pacing, AI-slop tells, and concrete edits."
+                "Audit this post concisely against my LinkedIn playbook and suggest 2 to 4 specific line edits I can apply selectively."
               )
             }
           >
@@ -835,33 +858,54 @@ export function LinkedInWorkspace({
                 {turn.hadImage && turn.role === "user" && (
                   <div className="chat-meta-tag">With attached image</div>
                 )}
-                <p className="chat-bubble__text">{turn.content}</p>
+                {turn.role === "assistant" ? (
+                  <ChatMarkdown text={turn.content} />
+                ) : (
+                  <p className="chat-bubble__text">{turn.content}</p>
+                )}
 
-                {turn.proposedEdit && (
-                  <div className="chat-edit-card">
-                    <div className="chat-edit-card__text">
-                      {turn.proposedEdit.replacement}
-                    </div>
-                    <div className="chat-edit-card__foot">
-                      <button
-                        type="button"
-                        className="btn btn-compact btn-primary"
-                        disabled={turn.applied}
-                        onClick={() =>
-                          applyProposedEdit(turn.id, turn.proposedEdit!)
-                        }
-                      >
-                        {turn.applied
-                          ? "Applied"
-                          : turn.proposedEdit.label || "Apply Edit"}
-                      </button>
-                      {turn.latencyMs && (
-                        <span className="annotation-meta tabular">
-                          {(turn.latencyMs / 1000).toFixed(1)}s
-                        </span>
-                      )}
-                    </div>
+                {turn.edits && turn.edits.length > 0 && (
+                  <div className="chat-edits-stack">
+                    {turn.edits.map((edit) => {
+                      const isApplied =
+                        turn.appliedIds?.includes(edit.id) ?? false;
+                      return (
+                        <div key={edit.id} className="chat-edit-card">
+                          <div className="chat-edit-card__head">
+                            <span className="chat-edit-card__title">
+                              {edit.title}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-compact btn-primary"
+                              disabled={isApplied}
+                              onClick={() => applySpecificEdit(turn.id, edit)}
+                            >
+                              {isApplied ? "Applied" : edit.label || "Apply"}
+                            </button>
+                          </div>
+
+                          {edit.originalQuote && edit.scope !== "full_post" && (
+                            <div className="annotation-swap__from chat-edit-quote">
+                              {edit.originalQuote}
+                            </div>
+                          )}
+
+                          <div className="chat-edit-card__text">
+                            {edit.originalQuote && edit.scope !== "full_post"
+                              ? `→ ${edit.replacement}`
+                              : edit.replacement}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
+                )}
+
+                {turn.role === "assistant" && turn.latencyMs && (
+                  <span className="annotation-meta tabular">
+                    {(turn.latencyMs / 1000).toFixed(1)}s
+                  </span>
                 )}
               </div>
             ))
