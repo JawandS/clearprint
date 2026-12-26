@@ -48,6 +48,7 @@ import {
   TrashIcon,
 } from "./Icons";
 import { InfoTip } from "./InfoTip";
+import { LinkedInWorkspace } from "./LinkedInWorkspace";
 import { RegionMapPicker } from "./RegionMapPicker";
 import { ThemeToggle } from "./ThemeToggle";
 
@@ -55,6 +56,7 @@ interface ClearprintWorkbenchProps {
   initialStatus: AccessStatus;
 }
 
+type AppMode = "readability" | "linkedin";
 type ManuscriptTab = "edit" | "annotated" | "diff";
 type RewriteViewMode = "clean" | "compare" | "redline";
 
@@ -111,6 +113,10 @@ export function ClearprintWorkbench({
   const sampleId = useId();
   const toneId = useId();
   const routerId = useId();
+
+  const [appMode, setAppMode] = useState<AppMode>("readability");
+  const [linkedInPost, setLinkedInPost] = useState<string>("");
+  const [linkedInComment, setLinkedInComment] = useState<string>("");
 
   const [access, setAccess] = useState<AccessStatus>(initialStatus);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -282,6 +288,15 @@ export function ClearprintWorkbench({
   };
 
   const restoreHistoryEntry = (entry: HistoryEntry) => {
+    if (entry.kind === "linkedin") {
+      setAppMode("linkedin");
+      setLinkedInPost(entry.draft);
+      setLinkedInComment(entry.firstComment ?? "");
+      setHistoryOpen(false);
+      setAnnouncement("Restored LinkedIn draft.");
+      return;
+    }
+    setAppMode("readability");
     setRegion(entry.region);
     setTargetReach(entry.targetReach);
     setDraft(entry.draft);
@@ -697,9 +712,31 @@ export function ClearprintWorkbench({
             Clearprint<span className="brand-tld">.</span>
           </h1>
           <InfoTip label="About Clearprint">
-            Tests drafts against local adult reading levels (NCES PIAAC + U.S.
-            Census ACS).
+            {appMode === "linkedin"
+              ? "LinkedIn editorial studio powered by OpenAI's Astra with your writing playbook, line-selection chat, and image inspection."
+              : "Tests drafts against local adult reading levels (NCES PIAAC + U.S. Census ACS)."}
           </InfoTip>
+        </div>
+
+        <div className="mode-switch" role="tablist" aria-label="Workspace mode">
+          <button
+            type="button"
+            role="tab"
+            className="mode-switch__btn"
+            aria-selected={appMode === "readability"}
+            onClick={() => setAppMode("readability")}
+          >
+            Readability
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="mode-switch__btn"
+            aria-selected={appMode === "linkedin"}
+            onClick={() => setAppMode("linkedin")}
+          >
+            LinkedIn
+          </button>
         </div>
 
         <div className="masthead-actions">
@@ -761,19 +798,27 @@ export function ClearprintWorkbench({
                           onClick={() => restoreHistoryEntry(entry)}
                         >
                           <div className="history-item__top tabular">
-                            <strong>{entry.region.shortName}</strong>
+                            <strong>
+                              {entry.kind === "linkedin"
+                                ? "LinkedIn Post"
+                                : entry.region.shortName}
+                            </strong>
                             <span>
-                              G{entry.draftGrade.toFixed(1)} ·{" "}
-                              {entry.estimatedReach}% ·{" "}
-                              {formatRelativeTime(entry.createdAt)}
+                              {entry.kind === "linkedin"
+                                ? `${formatRelativeTime(entry.createdAt)}`
+                                : `G${entry.draftGrade.toFixed(1)} · ${entry.estimatedReach}% · ${formatRelativeTime(entry.createdAt)}`}
                             </span>
                           </div>
                           <span className="history-item__snippet">
                             {entry.snippet}
                           </span>
                           <span className="history-item__meta tabular">
-                            {entry.kind === "rewrite" ? "Rewrite" : "Analyze"} ·{" "}
-                            {entry.model}
+                            {entry.kind === "linkedin"
+                              ? "LinkedIn"
+                              : entry.kind === "rewrite"
+                                ? "Rewrite"
+                                : "Analyze"}{" "}
+                            · {entry.model}
                           </span>
                         </button>
                         <button
@@ -821,6 +866,36 @@ export function ClearprintWorkbench({
       </div>
 
       <main className="main-shell">
+        {appMode === "linkedin" ? (
+          <LinkedInWorkspace
+            access={access}
+            post={linkedInPost}
+            firstComment={linkedInComment}
+            onPostChange={setLinkedInPost}
+            onFirstCommentChange={setLinkedInComment}
+            onOpenAccess={(reason) => openAccessModal(reason)}
+            onAccessPatch={(patch) =>
+              setAccess((prev) => ({ ...prev, ...patch }))
+            }
+            onError={(msg) => setErrorMessage(msg)}
+            onSaveHistory={(meta) => {
+              pushHistory({
+                kind: "linkedin",
+                region,
+                targetReach: 80,
+                draft: meta.post,
+                firstComment: meta.firstComment,
+                snippet: makeSnippet(meta.post || "LinkedIn draft"),
+                draftGrade: 0,
+                targetGrade: 0,
+                estimatedReach: 0,
+                model: meta.model,
+              });
+            }}
+            onAnnounce={setAnnouncement}
+          />
+        ) : (
+          <>
         <section className="calibration-bar" aria-label="Audience target">
           <RegionMapPicker
             region={region}
@@ -1390,6 +1465,8 @@ export function ClearprintWorkbench({
             )}
           </aside>
         </div>
+          </>
+        )}
       </main>
 
       {errorMessage && (

@@ -4,10 +4,11 @@ import type { RegionProfile } from "./regions";
 export interface HistoryEntry {
   id: string;
   createdAt: number;
-  kind: "analyze" | "rewrite";
+  kind: "analyze" | "rewrite" | "linkedin";
   region: RegionProfile;
   targetReach: number;
   draft: string;
+  firstComment?: string;
   snippet: string;
   draftGrade: number;
   targetGrade: number;
