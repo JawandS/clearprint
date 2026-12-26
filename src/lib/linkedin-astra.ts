@@ -15,10 +15,11 @@ export interface LinkedInChatMessage {
 }
 
 export interface LinkedInSelection {
+  source: "draft" | "astra";
   text: string;
-  start: number;
-  end: number;
-  line: number;
+  start?: number;
+  end?: number;
+  line?: number;
 }
 
 export interface LinkedInSpecificEdit {
@@ -165,7 +166,9 @@ export async function runLinkedInAstraChat(params: {
       ? `- Current first comment: """${firstComment.trim()}"""`
       : "- Current first comment: (empty)",
     selection
-      ? `- USER HIGHLIGHTED SELECTION (Line ${selection.line}, chars ${selection.start}-${selection.end}):\n"""${selection.text}"""`
+      ? selection.source === "astra"
+        ? `- USER HIGHLIGHTED A PHRASE FROM YOUR PREVIOUS ASTRA RESPONSE:\n"""${selection.text}"""`
+        : `- USER HIGHLIGHTED SELECTION FROM POST DRAFT (Line ${selection.line ?? "?"}, chars ${selection.start ?? 0}-${selection.end ?? 0}):\n"""${selection.text}"""`
       : "- User highlighted selection: none (evaluating full post)",
     "",
     "FULL POST DRAFT:",

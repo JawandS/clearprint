@@ -162,7 +162,19 @@ export function LinkedInWorkspace({
     const text = post.slice(start, end).trim();
     if (text.length < 2) return;
     const line = post.slice(0, start).split("\n").length;
-    setSelection({ text, start, end, line });
+    setSelection({ source: "draft", text, start, end, line });
+  };
+
+  const captureAstraSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return;
+    const text = sel.toString().replace(/\s+/g, " ").trim();
+    if (text.length < 2) return;
+    const anchor = sel.anchorNode;
+    const hostEl =
+      anchor instanceof Element ? anchor : anchor?.parentElement ?? null;
+    if (!hostEl?.closest(".chat-bubble--assistant")) return;
+    setSelection({ source: "astra", text });
   };
 
   const attachImageFile = async (file: File) => {
@@ -214,7 +226,9 @@ export function LinkedInWorkspace({
       role: "user",
       content: trimmed,
       selectionPreview: activeSelection
-        ? `L${activeSelection.line}: "${activeSelection.text.slice(0, 64)}${activeSelection.text.length > 64 ? "…" : ""}"`
+        ? activeSelection.source === "astra"
+          ? `Astra: "${activeSelection.text.slice(0, 64)}${activeSelection.text.length > 64 ? "…" : ""}"`
+          : `L${activeSelection.line ?? 1}: "${activeSelection.text.slice(0, 64)}${activeSelection.text.length > 64 ? "…" : ""}"`
         : null,
       hadImage: Boolean(imageDataUrl),
     };
@@ -393,6 +407,9 @@ export function LinkedInWorkspace({
       if (
         edit.scope === "selection" &&
         selection &&
+        selection.source === "draft" &&
+        typeof selection.start === "number" &&
+        typeof selection.end === "number" &&
         post.slice(selection.start, selection.end).trim() === target.trim()
       ) {
         onPostChange(
@@ -533,8 +550,8 @@ export function LinkedInWorkspace({
             </div>
 
             <InfoTip label="LinkedIn mode help">
-              <strong>Highlight any line</strong> in the draft to pin it as
-              context for Astra on the right.
+              <strong>Highlight any text</strong> in your draft or in
+              Astra&apos;s reply to pin it as context above the chat box.
               <br />
               <strong>Paste or upload</strong> a screenshot/diagram so Astra
               audits visual clarity alongside your post.
@@ -838,7 +855,12 @@ export function LinkedInWorkspace({
           </button>
         </div>
 
-        <div ref={chatScrollRef} className="inspector-scroll chat-thread">
+        <div
+          ref={chatScrollRef}
+          className="inspector-scroll chat-thread"
+          onMouseUp={captureAstraSelection}
+          onKeyUp={captureAstraSelection}
+        >
           {turns.length === 0 ? (
             <p className="inspector-quiet">
               Highlight any line in your post and ask Astra to tighten it, or
@@ -920,7 +942,12 @@ export function LinkedInWorkspace({
             {selection ? (
               <>
                 <span className="selection-bar__text tabular">
-                  <strong>L{selection.line}:</strong> &ldquo;
+                  <strong>
+                    {selection.source === "astra"
+                      ? "Astra:"
+                      : `L${selection.line ?? 1}:`}
+                  </strong>{" "}
+                  &ldquo;
                   {selection.text.slice(0, 56)}
                   {selection.text.length > 56 ? "…" : ""}&rdquo;
                 </span>
@@ -935,7 +962,7 @@ export function LinkedInWorkspace({
               </>
             ) : (
               <span className="selection-bar__hint">
-                Highlight text on the left to target a specific line
+                Highlight text in draft or Astra reply to quote it
                 {imageDataUrl ? " · Image attached" : ""}
               </span>
             )}
@@ -969,7 +996,9 @@ export function LinkedInWorkspace({
               }}
               placeholder={
                 selection
-                  ? `Ask Astra about L${selection.line}...`
+                  ? selection.source === "astra"
+                    ? "Ask Astra about this quote..."
+                    : `Ask Astra about L${selection.line ?? 1}...`
                   : "Ask Astra to refine voice, pacing, or structure..."
               }
             />

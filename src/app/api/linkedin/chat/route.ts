@@ -11,10 +11,11 @@ const LinkedInChatRequestSchema = z.object({
   firstComment: z.string().max(4000).default(""),
   selection: z
     .object({
+      source: z.enum(["draft", "astra"]).default("draft"),
       text: z.string().min(1).max(3000),
-      start: z.number().int().min(0),
-      end: z.number().int().min(0),
-      line: z.number().int().min(1),
+      start: z.number().int().min(0).optional(),
+      end: z.number().int().min(0).optional(),
+      line: z.number().int().min(1).optional(),
     })
     .nullable()
     .default(null),
